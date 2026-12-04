@@ -53,6 +53,7 @@ jobs:
         run: |
           if git rev-parse "v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
             echo "exists=true" >> $GITHUB_OUTPUT
+            echo "::warning title=Release skipped::v${{ steps.version.outputs.version }} is already tagged, so nothing was published. Bump the version in package.json to release."
           else
             echo "exists=false" >> $GITHUB_OUTPUT
           fi
