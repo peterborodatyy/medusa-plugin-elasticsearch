@@ -6,7 +6,7 @@ Thank you for considering contributing! This guide will help you get started.
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22+
 - A running Elasticsearch instance (local or cloud)
 - A Medusa v2 application for testing
 
