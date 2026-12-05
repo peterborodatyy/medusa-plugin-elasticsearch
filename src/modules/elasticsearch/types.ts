@@ -9,7 +9,8 @@ export type SearchOptions = {
     offset?: number
     limit?: number
   }
-  filter?: Record<string, unknown>
+  filter?: Record<string, unknown> | Record<string, unknown>[]
+  filters?: Record<string, unknown>[]
   additionalOptions?: Record<string, unknown>
 }
 

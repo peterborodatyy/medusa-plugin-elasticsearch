@@ -143,6 +143,33 @@ export default defineConfig({
 
 ---
 
+## Upgrading to 1.2.0
+
+### What changed
+
+- Indexes are no longer deleted and recreated on startup. Missing indexes are created, and mappings of existing indexes are updated additively.
+- `POST /admin/elasticsearch/sync` accepts `{ "recreate": true }` to delete and recreate all indexes before syncing.
+- `products` and `categories` get default keyword mappings (`id`, `handle`, `sales_channel_ids`, and others).
+- Store search is scoped to the sales channels of the request's publishable API key.
+- Store search `filter` accepts a limited set of query types, `limit` is capped at 100, and `q` is optional (see [API Endpoints](#api-endpoints)).
+- The `searchableAttributes` and `attributesToRetrieve` index options are applied to searches.
+
+### How to migrate
+
+1. Update the package and restart Medusa.
+2. Run a full sync so every product gets `sales_channel_ids`. If the startup logs show a mapping conflict, include `{ "recreate": true }` so the indexes are rebuilt with the new mappings:
+
+```bash
+curl -X POST http://localhost:9000/admin/elasticsearch/sync \
+  -H "Authorization: Bearer <admin token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "recreate": true }'
+```
+
+3. If your storefront sends `filter` with query types other than `term`, `terms`, `range`, `exists`, `match`, `match_phrase`, `ids`, `prefix`, or `bool`, or uses `limit` above 100, update those requests.
+
+---
+
 ## Options
 
 ### Module Options
@@ -159,6 +186,10 @@ export default defineConfig({
 | `transformer` | Custom document transformer function | false |
 | `mappings` | Elasticsearch [mapping configuration](https://www.elastic.co/guide/en/elasticsearch/reference/current/mapping.html) | false |
 | `settings` | Elasticsearch [index settings](https://www.elastic.co/guide/en/elasticsearch/reference/current/index-modules.html) (analyzers, tokenizers, normalizers) | false |
+| `searchableAttributes` | Fields searched by the `q` text query | false |
+| `attributesToRetrieve` | Fields returned in each hit's `_source` | false |
+
+The built-in `products` and `categories` indexes receive default keyword mappings. At startup, missing indexes are created and mappings are updated additively. Existing indexes and their documents are never deleted during startup. If a mapping update conflicts, recreate indexes with `POST /admin/elasticsearch/sync` and `{ "recreate": true }`, then run a full sync.
 
 ---
 
@@ -171,6 +202,9 @@ POST /store/products/search
 ```
 
 Search products indexed in Elasticsearch. No authentication required.
+The optional `filter` accepts only `term`, `terms`, `range`, `exists`, `match`, `match_phrase`, `ids`, `prefix`, and `bool` queries. Bool supports `must`, `filter`, `should`, `must_not`, `minimum_should_match`, and `boost`. Filters allow at most 5 nested bool levels, 50 leaf clauses, and 100 values per `terms` clause. `limit` is capped at 100 and `offset + limit` at 10,000.
+
+Product results are scoped to the publishable key's sales channels. Documents without the indexed sales channel field remain visible until reindexed. Run a full sync after upgrading so products receive `sales_channel_ids`.
 
 **Request body:**
 
@@ -210,6 +244,7 @@ POST /admin/elasticsearch/sync
 ```
 
 Triggers a full reindex of all products and categories. Requires admin authentication (session, bearer, or API key).
+Pass `{ "recreate": true }` to delete and recreate all configured indexes before the sync starts. This is intended for resolving incompatible mapping changes.
 
 **Response:**
 

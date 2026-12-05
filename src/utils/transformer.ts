@@ -1,5 +1,7 @@
 export const transformProduct = (product: Record<string, any>) => {
   const transformedProduct: Record<string, unknown> = { ...product }
+  transformedProduct.sales_channel_ids = getSalesChannelIds(product)
+  delete transformedProduct.sales_channels
 
   const variantKeys = [
     'sku',
@@ -69,6 +71,13 @@ export const transformProduct = (product: Record<string, any>) => {
     ...flattenedVariantFields,
   }
 }
+
+export const getSalesChannelIds = (
+  product: Record<string, unknown>
+): string[] =>
+  ((product.sales_channels as { id: string }[] | undefined) ?? []).map(
+    (channel) => channel.id
+  )
 
 export const transformCategory = (category: Record<string, any>) => {
   return {

@@ -20,6 +20,7 @@ const fetchProductsStep = createStep(
       entity: 'product',
       fields: [
         'id',
+        'sales_channels.id',
         'title',
         'subtitle',
         'description',
