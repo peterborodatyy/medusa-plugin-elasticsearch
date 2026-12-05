@@ -1,0 +1,5 @@
+*.tgz
+app/node_modules
+app/.medusa
+app/package-lock.json
+app/.env
