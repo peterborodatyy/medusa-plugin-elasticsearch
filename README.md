@@ -143,6 +143,24 @@ export default defineConfig({
 
 ---
 
+## Upgrading to 1.2.0
+
+Releases 1.0.0 to 1.1.3 were packaged with the wrong build layout, so Medusa could not load the plugin's module, routes, subscribers, or jobs, and index settings were never applied at startup. 1.2.0 fixes this. After upgrading:
+
+1. Restart Medusa. Missing indexes are created with their mappings.
+2. If the logs show a mapping conflict (for example on an index that Elasticsearch created with dynamic mappings), recreate the indexes and reindex everything:
+
+```bash
+curl -X POST http://localhost:9000/admin/elasticsearch/sync \
+  -H "Authorization: Bearer <admin token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "recreate": true }'
+```
+
+Otherwise, run a normal full sync (same request without a body) so products get `sales_channel_ids`.
+
+---
+
 ## Options
 
 ### Module Options
@@ -159,6 +177,10 @@ export default defineConfig({
 | `transformer` | Custom document transformer function | false |
 | `mappings` | Elasticsearch [mapping configuration](https://www.elastic.co/guide/en/elasticsearch/reference/current/mapping.html) | false |
 | `settings` | Elasticsearch [index settings](https://www.elastic.co/guide/en/elasticsearch/reference/current/index-modules.html) (analyzers, tokenizers, normalizers) | false |
+| `searchableAttributes` | Fields searched by the `q` text query | false |
+| `attributesToRetrieve` | Fields returned in each hit's `_source` | false |
+
+The built-in `products` and `categories` indexes receive default keyword mappings. At startup, missing indexes are created and mappings are updated additively. Existing indexes and their documents are never deleted during startup. If a mapping update conflicts, recreate indexes with `POST /admin/elasticsearch/sync` and `{ "recreate": true }`, then run a full sync.
 
 ---
 
@@ -171,6 +193,9 @@ POST /store/products/search
 ```
 
 Search products indexed in Elasticsearch. No authentication required.
+The optional `filter` accepts only `term`, `terms`, `range`, `exists`, `match`, `match_phrase`, `ids`, `prefix`, and `bool` queries. Bool supports `must`, `filter`, `should`, `must_not`, `minimum_should_match`, and `boost`. Filters allow at most 5 nested bool levels, 50 leaf clauses, and 100 values per `terms` clause. `limit` is capped at 100 and `offset + limit` at 10,000.
+
+Product results are scoped to the publishable key's sales channels. Documents without the indexed sales channel field remain visible until reindexed. Run a full sync after upgrading so products receive `sales_channel_ids`.
 
 **Request body:**
 
@@ -210,6 +235,7 @@ POST /admin/elasticsearch/sync
 ```
 
 Triggers a full reindex of all products and categories. Requires admin authentication (session, bearer, or API key).
+Pass `{ "recreate": true }` to delete and recreate all configured indexes before the sync starts. This is intended for resolving incompatible mapping changes.
 
 **Response:**
 

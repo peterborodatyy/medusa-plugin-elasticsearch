@@ -2,8 +2,8 @@
   "compilerOptions": {
     "lib": ["es2021"],
     "target": "es2021",
-    "outDir": "./.medusa/server/src",
-    "rootDir": "./src",
+    "outDir": "./.medusa/server",
+    "rootDir": "./",
     "esModuleInterop": true,
     "declaration": true,
     "module": "node16",

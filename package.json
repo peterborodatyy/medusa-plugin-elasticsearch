@@ -1,7 +1,7 @@
 {
   "name": "medusa-plugin-elasticsearch",
   "packageManager": "yarn@3.2.4",
-  "version": "1.1.3",
+  "version": "1.2.0",
   "description": "Elasticsearch search plugin for Medusa v2",
   "author": "Peter Borodatyy <peterborodatyy@gmail.com>",
   "repository": {
@@ -23,6 +23,7 @@
     "./package.json": "./package.json",
     "./workflows": "./.medusa/server/src/workflows/index.js",
     "./.medusa/server/src/modules/*": "./.medusa/server/src/modules/*/index.js",
+    "./modules/*": "./.medusa/server/src/modules/*/index.js",
     "./admin": {
       "import": "./.medusa/server/src/admin/index.mjs",
       "require": "./.medusa/server/src/admin/index.js",

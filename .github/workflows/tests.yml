@@ -56,6 +56,20 @@ jobs:
       - name: Build plugin
         run: yarn build
 
+      # Medusa loads plugin code from .medusa/server/src and the exports map points there
+      - name: Verify package layout
+        run: |
+          for f in \
+            .medusa/server/src/modules/elasticsearch/index.js \
+            .medusa/server/src/api/middlewares.js \
+            .medusa/server/src/subscribers/product-upsert.js \
+            .medusa/server/src/workflows/index.js \
+            .medusa/server/src/jobs/elasticsearch-reindex.js \
+            .medusa/server/src/admin/index.js; do
+            test -f "$f" || { echo "missing $f"; exit 1; }
+          done
+          node -e "require.resolve('medusa-plugin-elasticsearch/modules/elasticsearch')"
+
   test:
     name: Integration Tests
     runs-on: ubuntu-latest
