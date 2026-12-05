@@ -145,10 +145,19 @@ export default defineConfig({
 
 ## Upgrading to 1.2.0
 
-Releases 1.0.0 to 1.1.3 were packaged with the wrong build layout, so Medusa could not load the plugin's module, routes, subscribers, or jobs, and index settings were never applied at startup. 1.2.0 fixes this. After upgrading:
+### What changed
 
-1. Restart Medusa. Missing indexes are created with their mappings.
-2. If the logs show a mapping conflict (for example on an index that Elasticsearch created with dynamic mappings), recreate the indexes and reindex everything:
+- Indexes are no longer deleted and recreated on startup. Missing indexes are created, and mappings of existing indexes are updated additively.
+- `POST /admin/elasticsearch/sync` accepts `{ "recreate": true }` to delete and recreate all indexes before syncing.
+- `products` and `categories` get default keyword mappings (`id`, `handle`, `sales_channel_ids`, and others).
+- Store search is scoped to the sales channels of the request's publishable API key.
+- Store search `filter` accepts a limited set of query types, `limit` is capped at 100, and `q` is optional (see [API Endpoints](#api-endpoints)).
+- The `searchableAttributes` and `attributesToRetrieve` index options are applied to searches.
+
+### How to migrate
+
+1. Update the package and restart Medusa.
+2. Run a full sync so every product gets `sales_channel_ids`. If the startup logs show a mapping conflict, include `{ "recreate": true }` so the indexes are rebuilt with the new mappings:
 
 ```bash
 curl -X POST http://localhost:9000/admin/elasticsearch/sync \
@@ -157,7 +166,7 @@ curl -X POST http://localhost:9000/admin/elasticsearch/sync \
   -d '{ "recreate": true }'
 ```
 
-Otherwise, run a normal full sync (same request without a body) so products get `sales_channel_ids`.
+3. If your storefront sends `filter` with query types other than `term`, `terms`, `range`, `exists`, `match`, `match_phrase`, `ids`, `prefix`, or `bool`, or uses `limit` above 100, update those requests.
 
 ---
 
