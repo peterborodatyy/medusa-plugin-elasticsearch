@@ -1,0 +1,25 @@
+{
+  "name": "medusa-plugin-elasticsearch-e2e-app",
+  "private": true,
+  "packageManager": "npm@11.20.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "seed": "medusa exec ./src/scripts/seed.ts",
+    "start": "medusa start",
+    "migrate": "medusa db:migrate"
+  },
+  "dependencies": {
+    "@medusajs/admin-sdk": "2.23.2",
+    "@medusajs/cli": "2.23.2",
+    "@medusajs/framework": "2.23.2",
+    "@medusajs/medusa": "2.23.2"
+  },
+  "devDependencies": {
+    "@swc/core": "^1.7.28",
+    "@types/node": "^24.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^6.0.3"
+  }
+}
