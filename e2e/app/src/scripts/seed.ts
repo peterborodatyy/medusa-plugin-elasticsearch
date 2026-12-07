@@ -1,11 +1,16 @@
 import {
   createApiKeysWorkflow,
   createProductCategoriesWorkflow,
+  createCollectionsWorkflow,
   createProductsWorkflow,
+  createProductTagsWorkflow,
+  createProductTypesWorkflow,
   createRegionsWorkflow,
   createSalesChannelsWorkflow,
   linkSalesChannelsToApiKeyWorkflow,
   updateStoresWorkflow,
+  updateProductsWorkflow,
+  updateProductVariantsWorkflow,
 } from '@medusajs/medusa/core-flows'
 import {
   ContainerRegistrationKeys,
@@ -137,40 +142,190 @@ export default async function seed({ container }: ExecArgs) {
     created.push(...missingCategories.map((name) => `category ${name}`))
   }
 
+  const { data: collections } = await query.graph({
+    entity: 'product_collection',
+    fields: ['id', 'title'],
+  })
+  const collectionIds = new Map(
+    collections.map((item) => [item.title, item.id])
+  )
+  const missingCollections = ['E2E Summer', 'E2E Winter'].filter(
+    (title) => !collectionIds.has(title)
+  )
+  if (missingCollections.length) {
+    const { result } = await createCollectionsWorkflow(container).run({
+      input: { collections: missingCollections.map((title) => ({ title })) },
+    })
+    for (const item of result) collectionIds.set(item.title, item.id)
+    created.push(...missingCollections.map((title) => `collection ${title}`))
+  }
+
+  const { data: types } = await query.graph({
+    entity: 'product_type',
+    fields: ['id', 'value'],
+  })
+  const typeIds = new Map(types.map((item) => [item.value, item.id]))
+  const missingTypes = ['E2E Apparel', 'E2E Accessories'].filter(
+    (value) => !typeIds.has(value)
+  )
+  if (missingTypes.length) {
+    const { result } = await createProductTypesWorkflow(container).run({
+      input: { product_types: missingTypes.map((value) => ({ value })) },
+    })
+    for (const item of result) typeIds.set(item.value, item.id)
+    created.push(...missingTypes.map((value) => `type ${value}`))
+  }
+
+  const { data: tags } = await query.graph({
+    entity: 'product_tag',
+    fields: ['id', 'value'],
+  })
+  const tagIds = new Map(tags.map((item) => [item.value, item.id]))
+  const missingTags = ['E2E Featured', 'E2E Organic', 'E2E Limited'].filter(
+    (value) => !tagIds.has(value)
+  )
+  if (missingTags.length) {
+    const { result } = await createProductTagsWorkflow(container).run({
+      input: { product_tags: missingTags.map((value) => ({ value })) },
+    })
+    for (const item of result) tagIds.set(item.value, item.id)
+    created.push(...missingTags.map((value) => `tag ${value}`))
+  }
+
   const { data: existingProducts } = await query.graph({
     entity: 'product',
-    fields: ['handle'],
+    fields: ['id', 'handle', 'variants.id', 'variants.sku'],
   })
   const existingHandles = new Set(
     existingProducts.map((product) => product.handle)
   )
   const catalog = [
-    ['Classic Hoodie', 'classic-hoodie', 'Apparel'],
-    ['Everyday Hoodie', 'everyday-hoodie', 'Apparel'],
-    ['Essential Hoodie', 'essential-hoodie', 'Apparel'],
-    ['Cotton Tee', 'cotton-tee', 'Apparel'],
-    ['Relaxed Tee', 'relaxed-tee', 'Apparel'],
-    ['Graphic Tee', 'graphic-tee', 'Apparel'],
-    ['Canvas Cap', 'canvas-cap', 'Accessories'],
-    ['Baseball Cap', 'baseball-cap', 'Accessories'],
-    ['Knit Beanie', 'knit-beanie', 'Accessories'],
-    ['Utility Tote', 'utility-tote', 'Accessories'],
-    ['Crew Socks', 'crew-socks', 'Accessories'],
-    ['Zip Hoodie', 'zip-hoodie', 'Apparel'],
+    [
+      'Classic Hoodie',
+      'classic-hoodie',
+      'Apparel',
+      'E2E Apparel',
+      'E2E Summer',
+      'E2E Featured',
+      100,
+    ],
+    [
+      'Everyday Hoodie',
+      'everyday-hoodie',
+      'Apparel',
+      'E2E Apparel',
+      'E2E Summer',
+      'E2E Organic',
+      200,
+    ],
+    [
+      'Essential Hoodie',
+      'essential-hoodie',
+      'Apparel',
+      'E2E Apparel',
+      'E2E Winter',
+      'E2E Featured',
+      300,
+    ],
+    [
+      'Cotton Tee',
+      'cotton-tee',
+      'Apparel',
+      'E2E Apparel',
+      'E2E Summer',
+      'E2E Organic',
+      400,
+    ],
+    [
+      'Relaxed Tee',
+      'relaxed-tee',
+      'Apparel',
+      'E2E Apparel',
+      'E2E Summer',
+      'E2E Limited',
+      500,
+    ],
+    [
+      'Graphic Tee',
+      'graphic-tee',
+      'Apparel',
+      'E2E Apparel',
+      'E2E Winter',
+      'E2E Featured',
+      600,
+    ],
+    [
+      'Canvas Cap',
+      'canvas-cap',
+      'Accessories',
+      'E2E Accessories',
+      'E2E Summer',
+      'E2E Limited',
+      700,
+    ],
+    [
+      'Baseball Cap',
+      'baseball-cap',
+      'Accessories',
+      'E2E Accessories',
+      'E2E Summer',
+      'E2E Featured',
+      800,
+    ],
+    [
+      'Knit Beanie',
+      'knit-beanie',
+      'Accessories',
+      'E2E Accessories',
+      'E2E Winter',
+      'E2E Organic',
+      900,
+    ],
+    [
+      'Utility Tote',
+      'utility-tote',
+      'Accessories',
+      'E2E Accessories',
+      'E2E Summer',
+      'E2E Limited',
+      1000,
+    ],
+    [
+      'Crew Socks',
+      'crew-socks',
+      'Accessories',
+      'E2E Accessories',
+      'E2E Winter',
+      'E2E Organic',
+      1100,
+    ],
+    [
+      'Zip Hoodie',
+      'zip-hoodie',
+      'Apparel',
+      'E2E Apparel',
+      'E2E Winter',
+      'E2E Featured',
+      1200,
+    ],
   ] as const
   const products = catalog
     .filter(([, handle]) => !existingHandles.has(handle))
-    .map(([title, handle, category]) => ({
+    .map(([title, handle, category, type, collection, tag, weight]) => ({
       title,
       handle,
       description: `${title} from the E2E demo catalog.`,
       status: ProductStatus.PUBLISHED,
       category_ids: [categoryIds.get(category)!],
+      collection_id: collectionIds.get(collection)!,
+      type_id: typeIds.get(type)!,
+      tag_ids: [tagIds.get(tag)!],
+      weight,
       sales_channels: [{ id: defaultChannel.id }],
       options: [{ title: 'Size', values: ['S', 'M'] }],
       variants: ['S', 'M'].map((size) => ({
         title: size,
-        sku: `${handle}-${size.toLowerCase()}`,
+        sku: `E2E-${handle.toUpperCase()}-${size.toUpperCase()}`,
         options: { Size: size },
         prices: [{ amount: 25, currency_code: 'usd' }],
       })),
@@ -178,6 +333,47 @@ export default async function seed({ container }: ExecArgs) {
   if (products.length) {
     await createProductsWorkflow(container).run({ input: { products } })
     created.push(`${products.length} published products`)
+  }
+
+  // Keep a rerun against a database seeded by an older fixture version useful:
+  // fill in new relationships, weights, and deterministic SKU values in place.
+  const catalogByHandle = new Map(
+    catalog.map(([title, handle, category, type, collection, tag, weight]) => [
+      handle,
+      { title, category, type, collection, tag, weight },
+    ])
+  )
+  const productUpdates = existingProducts.flatMap((product) => {
+    const row = catalogByHandle.get(product.handle)
+    if (!row) return []
+    return [
+      {
+        id: product.id,
+        collection_id: collectionIds.get(row.collection)!,
+        type_id: typeIds.get(row.type)!,
+        tag_ids: [tagIds.get(row.tag)!],
+        category_ids: [categoryIds.get(row.category)!],
+        weight: row.weight,
+      },
+    ]
+  })
+  if (productUpdates.length) {
+    await updateProductsWorkflow(container).run({
+      input: { products: productUpdates },
+    })
+    for (const product of existingProducts) {
+      const row = catalogByHandle.get(product.handle)
+      if (!row) continue
+      for (const [index, variant] of (product.variants ?? []).entries()) {
+        const size = index === 0 ? 'S' : 'M'
+        await updateProductVariantsWorkflow(container).run({
+          input: {
+            selector: { id: variant.id },
+            update: { sku: `E2E-${product.handle.toUpperCase()}-${size}` },
+          },
+        })
+      }
+    }
   }
 
   logger.info(

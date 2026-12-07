@@ -9,7 +9,11 @@ export default defineMiddlewares({
       matcher: '/store/search',
       middlewares: [
         configureStoreSearch({
-          allowed_indexes: { product: true, product_category: true },
+          allowed_indexes: {
+            product: true,
+            product_category: true,
+            product_collection: true,
+          },
         }),
       ],
     },

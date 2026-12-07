@@ -5,3 +5,4 @@ node_modules
 .yarn/install-state.gz
 yarn-error.log
 package-lock.json
+coverage

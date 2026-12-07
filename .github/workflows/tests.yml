@@ -115,8 +115,13 @@ jobs:
           ELASTIC_NODE: http://localhost:9200
 
   e2e:
-    name: E2E (Medusa)
+    name: E2E (Medusa, Elasticsearch ${{ matrix.elasticsearch }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported and latest Elasticsearch 9.
+        elasticsearch: ['9.0.0', '9.5.7']
     services:
       postgres:
         image: postgres:17
@@ -131,7 +136,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:9.0.0
+        image: docker.elastic.co/elasticsearch/elasticsearch:${{ matrix.elasticsearch }}
         env:
           discovery.type: single-node
           xpack.security.enabled: "false"

@@ -3,6 +3,13 @@ import { defineProductSearchIndex } from 'medusa-plugin-elasticsearch/indexes'
 
 // `material` exercises extending the built-in fields through `graph_fields`.
 export default defineProductSearchIndex({
-  fields: { material: search.keyword().filterable() },
-  graph_fields: ['material'],
+  fields: {
+    material: search.keyword().filterable(),
+    weight: search
+      .float()
+      .filterable()
+      .sortable()
+      .facetable({ types: ['range', 'stats', 'value'] }),
+  },
+  graph_fields: ['material', 'weight'],
 })

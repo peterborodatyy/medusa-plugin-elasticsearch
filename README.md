@@ -32,6 +32,8 @@ Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa
 - Medusa 2.23 or later.
 - Elasticsearch 9.x or Elastic Cloud.
 
+Tested end to end with Medusa 2.23.2 and 2.24.0-preview, and Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth).
+
 ## Installation
 
 Install the package:
@@ -40,7 +42,7 @@ Install the package:
 npm install medusa-plugin-elasticsearch
 ```
 
-Register it as the Search Module provider in `medusa-config.ts`:
+Register it as a Search Module provider in `medusa-config.ts`. Medusa registers a Postgres search provider by default, and configuring the Search Module replaces that default, so list both and make Elasticsearch the default:
 
 ```ts
 import { defineConfig } from '@medusajs/framework/utils'
@@ -50,7 +52,15 @@ export default defineConfig({
     {
       resolve: '@medusajs/medusa/search',
       options: {
+        default_provider: 'search-elasticsearch',
         providers: [
+          // Medusa's default provider. Keep it so indexes that move to
+          // Elasticsearch can drop their old Postgres versions.
+          {
+            resolve: '@medusajs/medusa/search-postgres',
+            id: 'postgres',
+            options: { engine: 'native' },
+          },
           {
             resolve: 'medusa-plugin-elasticsearch/providers/elasticsearch',
             id: 'elasticsearch',
@@ -67,25 +77,11 @@ export default defineConfig({
 })
 ```
 
-If the Postgres provider is also registered, select Elasticsearch by default in the Search Module options:
-
-```ts
-options: {
-  default_provider: 'search-elasticsearch',
-  providers: [
-    // Keep your existing Postgres provider registration here.
-    {
-      resolve: 'medusa-plugin-elasticsearch/providers/elasticsearch',
-      id: 'elasticsearch',
-      options: { config: { node: process.env.ELASTIC_NODE ?? 'http://localhost:9200' } },
-    },
-  ],
-}
-```
+Indexes without a `provider` use `default_provider`. An index can still opt into Postgres with `provider: 'search-postgres'`.
 
 The Elasticsearch provider identifier is `search-elasticsearch`.
 
-For Elastic Cloud, pass the Elasticsearch client's cloud and auth options:
+For Elastic Cloud or a secured cluster, pass the Elasticsearch client's `cloud` (or `node`) and `auth` options. `auth` takes `{ username, password }` or an API key, `{ apiKey: process.env.ELASTIC_API_KEY }`:
 
 ```ts
 options: {
@@ -207,7 +203,29 @@ Product searches are scoped by Medusa to published products and the sales channe
 
 ## Admin
 
-Medusa's `GET /admin/search-indexes` lists registered indexes and their providers. Rebuild an index with `POST /admin/search-indexes/:id/reindex`, for example `POST /admin/search-indexes/product/reindex`. These routes use Medusa admin authentication and authorization.
+The dashboard's **Settings → Search** page lists the indexes with their provider, status, and fields, and can reindex or delete them. The same is available through the API: `GET /admin/search-indexes`, and `POST /admin/search-indexes/:id/reindex`, for example:
+
+```bash
+# Full rebuild into a new index version, swapped in when it is complete.
+curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{}'
+
+# Refresh only what changed since a point in time, in the live index.
+curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"strategy":"in_place","since":"2026-12-07T09:00:00Z"}'
+
+# Refresh specific documents.
+curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"strategy":"in_place","filters":{"id":["prod_..."]}}'
+```
+
+## Production notes
+
+- **Event throughput.** Index updates run as event subscribers. Medusa's Redis event bus handles one event at a time by default; raise it with `workerOptions: { concurrency: 10 }` in the `@medusajs/medusa/event-bus-redis` options if large imports sync slowly. In our tests this roughly doubled live sync speed. A full reindex does not depend on it (5,000 products reindex in about 11 seconds on a single node).
+- **Imports through scripts.** A `medusa exec` script can exit before the events of its last workflow are sent, so the last batch is not indexed. After an import, run an `in_place` reindex with `since` set to the import start (see [Admin](#admin)).
+- **Sales channel links.** Linking products to a sales channel through `POST /admin/sales-channels/:id/products` emits no product event, so the product documents keep their old `sales_channel_ids` until the product changes or the index is reindexed. Channels set when a product is created are indexed right away.
+- **Rate limits.** When Elasticsearch rejects writes with HTTP 429, the provider reports them as rate limits and Medusa retries with backoff.
+- **Facets on numbers.** Medusa allows only `range` facets on numeric and date fields by default. To also get `stats` or `value` facets, list them: `search.float().facetable({ types: ['range', 'stats', 'value'] })`.
 
 ## Provider options
 
@@ -223,6 +241,14 @@ For per field Elasticsearch mapping/options, use `provider_options.elasticsearch
 ## Upgrading from 1.x
 
 Version 2.0 removes the standalone Medusa module and its plugin registration, custom store search routes, admin settings UI and sync route, workflows, subscribers, and scheduled job. The package now implements Medusa's Search Module provider API and requires Medusa 2.23 or later. The 1.x release line remains available for Medusa versions below 2.23.
+
+Steps:
+
+1. Remove the `medusa-plugin-elasticsearch` entry from `plugins` and the `medusa-plugin-elasticsearch/modules/elasticsearch` module from `medusa-config.ts`.
+2. Register the Search Module providers as shown in [Installation](#installation).
+3. Add index definitions under `src/search/` and opt them into `/store/search` with `configureStoreSearch`.
+4. Run `npx medusa db:migrate`, then start Medusa. If your store already had a Medusa search index on Postgres (the Medusa starter ships `src/search/product.ts`), migrate moves it to Elasticsearch and the first start fills it.
+5. Delete the 1.x indexes, which 2.0 no longer uses: `curl -X DELETE "$ELASTIC_NODE/products,categories"` (or your custom 1.x index names).
 
 Replace the old `POST /store/products/search` and `POST /store/categories/search` routes with `POST /store/search`. Send `entity: "product"` or `entity: "product_category"`, and express text and field filters through `filters`, pagination through `pagination`, and facets/highlighting through `search_options`. Define indexes under `src/search/`, register the Search Module provider, and opt public indexes in with `configureStoreSearch`.
 

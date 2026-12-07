@@ -56,6 +56,8 @@ check "lists product index with Elasticsearch provider" \
   "$(jq -r '.search_indexes[] | select(.name == "product") | .provider' <<<"$INDEXES")" search-elasticsearch
 check "lists product_category index with Elasticsearch provider" \
   "$(jq -r '.search_indexes[] | select(.name == "product_category") | .provider' <<<"$INDEXES")" search-elasticsearch
+check "lists product_collection index with Postgres provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product_collection") | .provider' <<<"$INDEXES")" search-postgres
 check "reindex requires admin auth" \
   "$(status -X POST "$MEDUSA/admin/search-indexes/product/reindex")" 401
 OLD_INDEX=$(product_index)
@@ -96,6 +98,53 @@ check "unknown field filter is rejected" \
 check "unexposed entity returns 404" \
   "$(store_status "$PK" '{"entity":"not_exposed"}')" 404
 
+echo "== Store query features"
+check '$or handles return two products' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"$or":[{"handle":"classic-hoodie"},{"handle":"everyday-hoodie"}]}}' | total)" 2
+check '$not excludes a product' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"$not":{"handle":"classic-hoodie"}},"pagination":{"take":100}}' | jq -r '[.results[0].hits[].document.handle] | any(. == "classic-hoodie")')" false
+check '$exists finds products with indexed weight' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"weight":{"$exists":true}},"pagination":{"take":100}}' | total)" "$PUBLISHED"
+check '$like matches product handles' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"handle":{"$like":"%hoodie%"}},"pagination":{"take":100}}' | total)" 4
+check 'weight range filter selects six products' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"weight":{"$gte":100,"$lt":700}},"pagination":{"take":100}}' | total)" 6
+check 'sort by weight descending' \
+  "$(store_search "$PK" '{"entity":"product","pagination":{"take":100,"order":{"weight":"DESC"}}}' | jq -r '[.results[0].hits[].document.weight] == ([.results[0].hits[].document.weight] | sort | reverse)')" true
+RANGE_FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"facets":[{"field":"weight","type":"range","ranges":[{"key":"light","from":100,"to":700},{"key":"heavy","from":700,"to":1300}]}]}}' | jq -r '[.results[0].facets.weight.ranges[].count] | add')
+check 'weight range facet accounts for all products' "$RANGE_FACET" "$PUBLISHED"
+check 'light weight range facet count' "$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"field":"weight","type":"range","ranges":[{"key":"light","from":100,"to":700},{"key":"heavy","from":700,"to":1300}]}]}}' | jq -r '.results[0].facets.weight.ranges[0].count')" 6
+check 'heavy weight range facet count' "$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"field":"weight","type":"range","ranges":[{"key":"light","from":100,"to":700},{"key":"heavy","from":700,"to":1300}]}]}}' | jq -r '.results[0].facets.weight.ranges[1].count')" 6
+STATS=$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"field":"weight","type":"stats"}]}}')
+check 'weight stats facet minimum' "$(jq -r '.results[0].facets.weight.min' <<<"$STATS")" 100
+check 'weight stats facet maximum' "$(jq -r '.results[0].facets.weight.max' <<<"$STATS")" 1200
+check 'weight stats facet count' "$(jq -r '.results[0].facets.weight.count' <<<"$STATS")" "$PUBLISHED"
+TYPE_FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"facets":["type.value"]}}' | jq -r '[.results[0].facets["type.value"].values[].count] | add')
+check 'type value facet accounts for all products' "$TYPE_FACET" "$PUBLISHED"
+DISJ=$(store_search "$PK" '{"entity":"product","filters":{"weight":100},"pagination":{"take":100},"search_options":{"facets":[{"field":"weight","limit":20}],"disjunctive_facets":true}}')
+check 'disjunctive weight facet includes unfiltered values' "$(jq -r '[.results[0].facets.weight.values[].value] | length' <<<"$DISJ")" 12
+check 'distinct collection.id returns two collections' \
+  "$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"distinct":"collection.id"}}' | jq -r '.results[0].hits | length')" 2
+check 'match_strategy last accepts hoodie prefix' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"hood"},"search_options":{"match_strategy":"last"},"pagination":{"take":100}}' | total)" 4
+check 'typo tolerance finds hoodie typo' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"hoddie"},"pagination":{"take":100}}' | total)" 4
+check 'disabling typo tolerance rejects hoodie typo' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"hoddie"},"search_options":{"typo_tolerance":false}}' | total)" 0
+check 'variant SKU is searchable' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"E2E-CLASSIC-HOODIE-S"}}' | total)" 1
+PAGES=$(store_search "$PK" '{"entity":"product","pagination":{"skip":1,"take":2}}')
+check 'pagination returns requested page size' "$(jq -r '.results[0].hits | length' <<<"$PAGES")" 2
+check 'pagination preserves total count' "$(jq -r '.results[0].metadata.count' <<<"$PAGES")" "$PUBLISHED"
+
+echo "== Provider routing and batched search"
+wait_for 'seeded Postgres collection index is ready' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Summer\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
+check 'Postgres collection index searches through store endpoint' \
+  "$(store_search "$PK" '{"entity":"product_collection","filters":{"q":"E2E Summer"}}' | total)" 1
+BATCH=$(store_search "$PK" '{"queries":[{"entity":"product","filters":{"handle":"classic-hoodie"}},{"entity":"product_collection","filters":{"q":"E2E Winter"}}]}')
+check 'batched request returns product and collection results' \
+  "$(jq -r '[.results[0].metadata.count,.results[1].metadata.count] | join(",")' <<<"$BATCH")" '1,1'
+
 echo "== Draft visibility and sales channel scoping"
 SC_B=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Channel B"}' | jq -r .sales_channel.id)
 KEY=$(admin -X POST "$MEDUSA/admin/api-keys" -d '{"title":"E2E key B","type":"publishable"}')
@@ -135,11 +184,66 @@ wait_for "new category is searchable" 1 bash -c "curl -s -X POST '$MEDUSA/store/
 admin -X DELETE "$MEDUSA/admin/product-categories/$CAT_ID" >/dev/null
 wait_for "deleted category disappears from search" 0 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_category\",\"filters\":{\"q\":\"Gizmotron\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
 
+echo "== Related entity sync"
+SYNC_DOC=$(curl -s "$ES/$(product_index)/_doc/$(store_search "$PK" '{"entity":"product","filters":{"handle":"classic-hoodie"}}' | jq -r '.results[0].hits[0].id')")
+SYNC_ID=$(jq -r '._source.id' <<<"$SYNC_DOC")
+VARIANT_ID=$(jq -r '._source.variants[0].id' <<<"$SYNC_DOC")
+OLD_SKU=$(jq -r '._source.variants[0].sku' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d '{"sku":"E2E-SYNC-SKU-001"}' >/dev/null
+wait_for 'variant SKU update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.variants[] | select(.id == \"$VARIANT_ID\") | .sku == \"E2E-SYNC-SKU-001\"' | sed 's/true/1/;s/false/0/'"
+check 'updated variant SKU is searchable' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"E2E-SYNC-SKU-001"}}' | total)" 1
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d "{\"sku\":\"$OLD_SKU\"}" >/dev/null
+
+TAG_ID=$(jq -r '._source.tags[0].id' <<<"$SYNC_DOC")
+OLD_TAG=$(jq -r '._source.tags[0].value' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/product-tags/$TAG_ID" -d '{"value":"E2E Updated Tag"}' >/dev/null
+wait_for 'tag value update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.tags[] | select(.id == \"$TAG_ID\") | .value == \"E2E Updated Tag\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/product-tags/$TAG_ID" -d "{\"value\":\"$OLD_TAG\"}" >/dev/null
+
+COLLECTION_ID=$(jq -r '._source.collection.id' <<<"$SYNC_DOC")
+OLD_COLLECTION_TITLE=$(jq -r '._source.collection.title' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/collections/$COLLECTION_ID" -d '{"title":"E2E Summer Updated"}' >/dev/null
+wait_for 'collection title update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.collection.title == \"E2E Summer Updated\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/collections/$COLLECTION_ID" -d "{\"title\":\"$OLD_COLLECTION_TITLE\"}" >/dev/null
+
+TYPE_ID=$(jq -r '._source.type.id' <<<"$SYNC_DOC")
+OLD_TYPE=$(jq -r '._source.type.value' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/product-types/$TYPE_ID" -d '{"value":"E2E Apparel Updated"}' >/dev/null
+wait_for 'product type update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.type.value == \"E2E Apparel Updated\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/product-types/$TYPE_ID" -d "{\"value\":\"$OLD_TYPE\"}" >/dev/null
+
+CAT_SYNC_ID=$(jq -r '._source.categories[0].id' <<<"$SYNC_DOC")
+OLD_CAT_NAME=$(jq -r '._source.categories[0].name' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d '{"name":"E2E Apparel Renamed"}' >/dev/null
+wait_for 'category rename reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.categories[] | select(.id == \"$CAT_SYNC_ID\") | .name == \"E2E Apparel Renamed\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d "{\"name\":\"$OLD_CAT_NAME\"}" >/dev/null
+
+# The sales-channel products link route is POST /admin/sales-channels/:id/products.
+# It links the relation but emits no event from products.ts; update the product
+# once to index the link, then verify the followed sales-channel.deleted event.
+SC_SYNC=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Sync Channel"}')
+SC_SYNC_ID=$(jq -r '.sales_channel.id' <<<"$SC_SYNC")
+admin -X POST "$MEDUSA/admin/sales-channels/$SC_SYNC_ID/products" -d "{\"add\":[\"$SYNC_ID\"]}" >/dev/null
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID" -d '{"title":"Classic Hoodie"}' >/dev/null
+wait_for 'product update indexes temporary sales channel link' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
+wait_for 'sales channel deletion removes channel from product document' 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+
+echo "== Postgres collection index live sync"
+LIVE_COLLECTION=$(admin -X POST "$MEDUSA/admin/collections" -d '{"title":"E2E Live Collection"}')
+LIVE_COLLECTION_ID=$(jq -r '.collection.id' <<<"$LIVE_COLLECTION")
+wait_for 'new Postgres collection is searchable' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Live Collection\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
+admin -X DELETE "$MEDUSA/admin/collections/$LIVE_COLLECTION_ID" >/dev/null
+wait_for 'deleted Postgres collection disappears' 0 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Live Collection\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
+
 # cleanup
 admin -X DELETE "$MEDUSA/admin/products/$DRAFT_ID" >/dev/null
 admin -X POST "$MEDUSA/admin/api-keys/$KEY_B_ID/revoke" >/dev/null
 admin -X DELETE "$MEDUSA/admin/api-keys/$KEY_B_ID" >/dev/null
 admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_B" >/dev/null
+[ -z "${SC_SYNC_ID:-}" ] || admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
+[ -z "${LIVE_COLLECTION_ID:-}" ] || admin -X DELETE "$MEDUSA/admin/collections/$LIVE_COLLECTION_ID" >/dev/null
 
 echo
 echo "passed: $pass  failed: $fail"
