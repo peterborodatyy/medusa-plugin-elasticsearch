@@ -60,15 +60,11 @@ jobs:
       - name: Verify package layout
         run: |
           for f in \
-            .medusa/server/src/modules/elasticsearch/index.js \
-            .medusa/server/src/api/middlewares.js \
-            .medusa/server/src/subscribers/product-upsert.js \
-            .medusa/server/src/workflows/index.js \
-            .medusa/server/src/jobs/elasticsearch-reindex.js \
-            .medusa/server/src/admin/index.js; do
+            .medusa/server/src/providers/elasticsearch/index.js \
+            .medusa/server/src/indexes/index.js; do
             test -f "$f" || { echo "missing $f"; exit 1; }
           done
-          node -e "require.resolve('medusa-plugin-elasticsearch/modules/elasticsearch')"
+          node -e "require.resolve('medusa-plugin-elasticsearch/providers/elasticsearch'); require.resolve('medusa-plugin-elasticsearch/indexes')"
 
   test:
     name: Integration Tests
@@ -119,8 +115,13 @@ jobs:
           ELASTIC_NODE: http://localhost:9200
 
   e2e:
-    name: E2E (Medusa)
+    name: E2E (Medusa, Elasticsearch ${{ matrix.elasticsearch }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported and latest Elasticsearch 9.
+        elasticsearch: ['9.0.0', '9.5.7']
     services:
       postgres:
         image: postgres:17
@@ -135,7 +136,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:9.0.0
+        image: docker.elastic.co/elasticsearch/elasticsearch:${{ matrix.elasticsearch }}
         env:
           discovery.type: single-node
           xpack.security.enabled: "false"

@@ -1,8 +1,8 @@
 {
   "name": "medusa-plugin-elasticsearch",
   "packageManager": "yarn@3.2.4",
-  "version": "1.2.1",
-  "description": "Elasticsearch search plugin for Medusa v2",
+  "version": "2.0.0",
+  "description": "Elasticsearch Search Module provider for Medusa v2",
   "author": "Peter Borodatyy <peterborodatyy@gmail.com>",
   "repository": {
     "type": "git",
@@ -21,19 +21,15 @@
     "medusa-plugin",
     "medusa",
     "medusajs",
-    "search"
+    "search",
+    "medusa-search-provider"
   ],
   "exports": {
     "./package.json": "./package.json",
-    "./workflows": "./.medusa/server/src/workflows/index.js",
-    "./.medusa/server/src/modules/*": "./.medusa/server/src/modules/*/index.js",
-    "./modules/*": "./.medusa/server/src/modules/*/index.js",
-    "./admin": {
-      "import": "./.medusa/server/src/admin/index.mjs",
-      "require": "./.medusa/server/src/admin/index.js",
-      "default": "./.medusa/server/src/admin/index.js"
-    },
-    "./*": "./.medusa/server/src/*.js"
+    "./providers/elasticsearch": "./.medusa/server/src/providers/elasticsearch/index.js",
+    "./providers/*": "./.medusa/server/src/providers/*/index.js",
+    "./indexes": "./.medusa/server/src/indexes/index.js",
+    "./.medusa/server/src/providers/*": "./.medusa/server/src/providers/*/index.js"
   },
   "files": [
     ".medusa",
@@ -75,6 +71,7 @@
     "lodash": "^4.18.1",
     "minimatch@^3.0.4": "^3.1.4",
     "minimatch@^3.1.1": "^3.1.4",
+    "minimatch@^10.2.2": "^11.0.10",
     "nanoid": "^3.3.18",
     "picomatch@^2.0.4": "^2.3.2",
     "picomatch@^2.2.3": "^2.3.2",
@@ -93,10 +90,8 @@
     "@elastic/elasticsearch": "^9.5.0"
   },
   "peerDependencies": {
-    "@medusajs/admin-sdk": "^2.5.0",
-    "@medusajs/cli": "^2.5.0",
-    "@medusajs/framework": "^2.5.0",
-    "@medusajs/medusa": "^2.5.0"
+    "@medusajs/framework": "^2.23.0",
+    "@medusajs/medusa": "^2.23.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
@@ -142,8 +137,13 @@
         "ts-jest",
         {
           "tsconfig": {
-            "module": "commonjs",
-            "moduleResolution": "node"
+            "module": "node16",
+            "moduleResolution": "node16"
+          },
+          "diagnostics": {
+            "ignoreCodes": [
+              151002
+            ]
           }
         }
       ]

@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check of medusa-plugin-elasticsearch against this running Medusa app.
-#
-# Prereqs: Elasticsearch on $ES (default http://localhost:9200), `npx medusa develop`
-# running on $MEDUSA (default http://localhost:9000), admin user admin@e2e.local.
-# Usage: e2e/elasticsearch-plugin.sh [--skip-recreate]
+# End-to-end check of the Elasticsearch Search Module provider.
 set -uo pipefail
 
 MEDUSA=${MEDUSA:-http://localhost:9000}
@@ -16,12 +12,10 @@ pass=0 fail=0
 ok() { echo "  PASS $1"; pass=$((pass + 1)); }
 ko() { echo "  FAIL $1"; fail=$((fail + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else ko "$1 (expected '$3', got '$2')"; fi; }
-
-# wait_for <description> <expected> <command...>: poll until command prints expected
 wait_for() {
   local desc=$1 expected=$2; shift 2
   local got=""
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 60); do
     got=$("$@" 2>/dev/null)
     [ "$got" = "$expected" ] && { ok "$desc"; return; }
     sleep 1
@@ -35,53 +29,126 @@ TOKEN=$(curl -sf -X POST "$MEDUSA/auth/user/emailpass" -H 'Content-Type: applica
 AUTH=(-H "Authorization: Bearer $TOKEN")
 PK=$(psql "$DATABASE_URL" -tAc "select token from api_key where type='publishable' and revoked_at is null order by (title = 'E2E Default Key') desc, created_at limit 1")
 PUBLISHED=$(psql "$DATABASE_URL" -tAc "select count(*) from product where status='published' and deleted_at is null")
+PRODUCTS=$(psql "$DATABASE_URL" -tAc "select count(*) from product where deleted_at is null")
 
 admin() { curl -s "${AUTH[@]}" -H 'Content-Type: application/json' "$@"; }
 status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
-store_search() { # <key> <path> <json>
-  curl -s -X POST "$MEDUSA/store/$2/search" -H "x-publishable-api-key: $1" \
-    -H 'Content-Type: application/json' -d "$3"
+store_search() {
+  curl -s -X POST "$MEDUSA/store/search" -H "x-publishable-api-key: $1" \
+    -H 'Content-Type: application/json' -d "$2"
 }
 store_status() {
-  status -X POST "$MEDUSA/store/$2/search" -H "x-publishable-api-key: $1" \
-    -H 'Content-Type: application/json' -d "$3"
+  status -X POST "$MEDUSA/store/search" -H "x-publishable-api-key: $1" \
+    -H 'Content-Type: application/json' -d "$2"
 }
-es_count() { curl -s "$ES/$1/_count" | jq -r .count; }
-total() { jq -r '.hits.total.value'; }
+total() { jq -r '.results[0].metadata.count // (.results[0].hits | length)'; }
+product_index() {
+  psql "$DATABASE_URL" -tAc "select v.physical_name from search_index i join search_index_version v on v.search_index_id=i.id and v.version=i.active_version where i.name='product' and i.deleted_at is null"
+}
+es_product_count() { curl -s "$ES/$(product_index)/_count" | jq -r .count; }
+# Reindexing swaps in a new physical index, so checks resolve the active one each time.
+export DATABASE_URL ES
+export -f product_index
 
-echo "== Admin sync"
-check "sync with empty body (as the admin page sends it)" \
-  "$(status -X POST "${AUTH[@]}" "$MEDUSA/admin/elasticsearch/sync")" 200
-check "sync with {}" "$(status -X POST "${AUTH[@]}" -H 'Content-Type: application/json' -d '{}' "$MEDUSA/admin/elasticsearch/sync")" 200
-check "sync rejects bad body" "$(status -X POST "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"recreate":"yes"}' "$MEDUSA/admin/elasticsearch/sync")" 400
-check "sync requires admin auth" "$(status -X POST "$MEDUSA/admin/elasticsearch/sync")" 401
-
-if [ "${1:-}" != "--skip-recreate" ]; then
-  check "sync with recreate" "$(status -X POST "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"recreate":true}' "$MEDUSA/admin/elasticsearch/sync")" 200
-fi
-wait_for "products index has all $PUBLISHED published products" "$PUBLISHED" es_count products
+echo "== Admin search indexes"
+INDEXES=$(admin "$MEDUSA/admin/search-indexes")
+check "lists product index with Elasticsearch provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product") | .provider' <<<"$INDEXES")" search-elasticsearch
+check "lists product_category index with Elasticsearch provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product_category") | .provider' <<<"$INDEXES")" search-elasticsearch
+check "lists product_collection index with Postgres provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product_collection") | .provider' <<<"$INDEXES")" search-postgres
+check "reindex requires admin auth" \
+  "$(status -X POST "$MEDUSA/admin/search-indexes/product/reindex")" 401
+OLD_INDEX=$(product_index)
+check "product reindex succeeds" \
+  "$(status -X POST "${AUTH[@]}" -H 'Content-Type: application/json' -d '{}' "$MEDUSA/admin/search-indexes/product/reindex")" 202
+wait_for "reindex swaps in a new index version" 1 bash -c "[ \"\$(product_index)\" != '$OLD_INDEX' ] && echo 1 || echo 0"
+wait_for "product index has all $PRODUCTS database products" "$PRODUCTS" es_product_count
+PRODUCT_INDEX=$(product_index)
 check "sales_channel_ids mapped as keyword" \
-  "$(curl -s "$ES/products/_mapping" | jq -r '.products.mappings.properties.sales_channel_ids.type')" keyword
-check "id mapped as keyword" "$(curl -s "$ES/products/_mapping" | jq -r '.products.mappings.properties.id.type')" keyword
+  "$(curl -s "$ES/$PRODUCT_INDEX/_mapping" | jq -r --arg index "$PRODUCT_INDEX" '.[$index].mappings.properties.sales_channel_ids.type')" keyword
+check "mapping declares Medusa search index" \
+  "$(curl -s "$ES/$PRODUCT_INDEX/_mapping" | jq -r --arg index "$PRODUCT_INDEX" '.[$index].mappings._meta.medusa_search')" true
 
 echo "== Store product search"
-check "requires publishable key" "$(status -X POST "$MEDUSA/store/products/search" -H 'Content-Type: application/json' -d '{"q":"x"}')" 400
-check "empty q returns all published" "$(store_search "$PK" products '{"limit":1}' | total)" "$PUBLISHED"
-HOODIES=$(store_search "$PK" products '{"q":"hoodie"}' | total)
+check "requires publishable key" \
+  "$(status -X POST "$MEDUSA/store/search" -H 'Content-Type: application/json' -d '{"entity":"product"}')" 400
+check "empty filters returns published products" \
+  "$(store_search "$PK" '{"entity":"product","pagination":{"take":100}}' | total)" "$PUBLISHED"
+HOODIES=$(store_search "$PK" '{"entity":"product","filters":{"q":"hoodie"},"pagination":{"take":100}}' | total)
 [ "${HOODIES:-0}" -gt 0 ] 2>/dev/null && ok "q=hoodie finds $HOODIES products" || ko "q=hoodie finds products (got '$HOODIES')"
-HANDLE=$(store_search "$PK" products '{"limit":1}' | jq -r '.hits.hits[0]._source.handle')
-check "filter term on handle" \
-  "$(store_search "$PK" products "{\"filter\":{\"term\":{\"handle\":\"$HANDLE\"}}}" | total)" 1
-check "q + filter together" \
-  "$(store_search "$PK" products "{\"q\":\"zzznomatch\",\"filter\":{\"term\":{\"handle\":\"$HANDLE\"}}}" | total)" 0
-check "bool filter allowed" "$(store_status "$PK" products '{"filter":{"bool":{"must_not":[{"term":{"handle":"x"}}]}}}')" 200
-check "script filter rejected" "$(store_status "$PK" products '{"filter":{"script":{"script":"1"}}}')" 400
-check "wildcard filter rejected" "$(store_status "$PK" products '{"filter":{"wildcard":{"title":"*"}}}')" 400
-check "terms lookup rejected" "$(store_status "$PK" products '{"filter":{"terms":{"id":{"index":"products","id":"1","path":"id"}}}}')" 400
-check "limit > 100 rejected" "$(store_status "$PK" products '{"limit":101}')" 400
-check "offset+limit > 10000 rejected" "$(store_status "$PK" products '{"offset":9990,"limit":20}')" 400
+HANDLE=$(store_search "$PK" '{"entity":"product","pagination":{"take":1}}' | jq -r '.results[0].hits[0].document.handle')
+check "filter on handle" \
+  "$(store_search "$PK" "{\"entity\":\"product\",\"filters\":{\"handle\":\"$HANDLE\"}}" | total)" 1
+check "q and field filter combine" \
+  "$(store_search "$PK" "{\"entity\":\"product\",\"filters\":{\"q\":\"zzznomatch\",\"handle\":\"$HANDLE\"}}" | total)" 0
+check '$in filter works' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"handle":{"$in":["classic-hoodie","cotton-tee"]}}}' | total)" 2
+check '$prefix filter works' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"handle":{"$prefix":"classic-"}}}' | total)" 1
+FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"facets":["categories.name"]}}' | jq -r '[.results[0].facets["categories.name"].values[].count] | add')
+[ "${FACET:-0}" -gt 0 ] 2>/dev/null && ok "category facet returns counts" || ko "category facet returns counts (got '$FACET')"
+APPAREL_FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":0},"search_options":{"facets":["categories.name"]}}' | jq -r '.results[0].facets["categories.name"].values[] | select(.value == "Apparel") | .count')
+check "filter by a category facet value matches its count" \
+  "$(store_search "$PK" '{"entity":"product","filters":{"categories.name":"Apparel"}}' | total)" "$APPAREL_FACET"
+SORTED=$(store_search "$PK" '{"entity":"product","pagination":{"take":100,"order":{"title":"ASC"}}}' | jq -r '[.results[0].hits[].document.title] == ([.results[0].hits[].document.title] | sort)')
+check "sort by title ascending" "$SORTED" true
+HIGHLIGHT=$(store_search "$PK" '{"entity":"product","filters":{"q":"hoodie"},"search_options":{"highlight":{"fields":["title"]}}}' | jq -r '[.results[0].hits[].highlights.title[]?] | any(test("<em>.*</em>"))')
+check "highlight returns em tags" "$HIGHLIGHT" true
+check "unknown field filter is rejected" \
+  "$(store_status "$PK" '{"entity":"product","filters":{"field_that_does_not_exist":"x"}}')" 400
+check "unexposed entity returns 404" \
+  "$(store_status "$PK" '{"entity":"not_exposed"}')" 404
 
-echo "== Sales channel scoping + live sync"
+echo "== Store query features"
+check '$or handles return two products' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"$or":[{"handle":"classic-hoodie"},{"handle":"everyday-hoodie"}]}}' | total)" 2
+check '$not excludes a product' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"$not":{"handle":"classic-hoodie"}},"pagination":{"take":100}}' | jq -r '[.results[0].hits[].document.handle] | any(. == "classic-hoodie")')" false
+check '$exists finds products with indexed weight' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"weight":{"$exists":true}},"pagination":{"take":100}}' | total)" "$PUBLISHED"
+check '$like matches product handles' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"handle":{"$like":"%hoodie%"}},"pagination":{"take":100}}' | total)" 4
+check 'weight range filter selects six products' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"weight":{"$gte":100,"$lt":700}},"pagination":{"take":100}}' | total)" 6
+check 'sort by weight descending' \
+  "$(store_search "$PK" '{"entity":"product","pagination":{"take":100,"order":{"weight":"DESC"}}}' | jq -r '[.results[0].hits[].document.weight] == ([.results[0].hits[].document.weight] | sort | reverse)')" true
+RANGE_FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"facets":[{"field":"weight","type":"range","ranges":[{"key":"light","from":100,"to":700},{"key":"heavy","from":700,"to":1300}]}]}}' | jq -r '[.results[0].facets.weight.ranges[].count] | add')
+check 'weight range facet accounts for all products' "$RANGE_FACET" "$PUBLISHED"
+check 'light weight range facet count' "$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"field":"weight","type":"range","ranges":[{"key":"light","from":100,"to":700},{"key":"heavy","from":700,"to":1300}]}]}}' | jq -r '.results[0].facets.weight.ranges[0].count')" 6
+check 'heavy weight range facet count' "$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"field":"weight","type":"range","ranges":[{"key":"light","from":100,"to":700},{"key":"heavy","from":700,"to":1300}]}]}}' | jq -r '.results[0].facets.weight.ranges[1].count')" 6
+STATS=$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"field":"weight","type":"stats"}]}}')
+check 'weight stats facet minimum' "$(jq -r '.results[0].facets.weight.min' <<<"$STATS")" 100
+check 'weight stats facet maximum' "$(jq -r '.results[0].facets.weight.max' <<<"$STATS")" 1200
+check 'weight stats facet count' "$(jq -r '.results[0].facets.weight.count' <<<"$STATS")" "$PUBLISHED"
+TYPE_FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"facets":["type.value"]}}' | jq -r '[.results[0].facets["type.value"].values[].count] | add')
+check 'type value facet accounts for all products' "$TYPE_FACET" "$PUBLISHED"
+DISJ=$(store_search "$PK" '{"entity":"product","filters":{"weight":100},"pagination":{"take":100},"search_options":{"facets":[{"field":"weight","limit":20}],"disjunctive_facets":true}}')
+check 'disjunctive weight facet includes unfiltered values' "$(jq -r '[.results[0].facets.weight.values[].value] | length' <<<"$DISJ")" 12
+check 'distinct collection.id returns two collections' \
+  "$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"distinct":"collection.id"}}' | jq -r '.results[0].hits | length')" 2
+check 'match_strategy last accepts hoodie prefix' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"hood"},"search_options":{"match_strategy":"last"},"pagination":{"take":100}}' | total)" 4
+check 'typo tolerance finds hoodie typo' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"hoddie"},"pagination":{"take":100}}' | total)" 4
+check 'disabling typo tolerance rejects hoodie typo' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"hoddie"},"search_options":{"typo_tolerance":false}}' | total)" 0
+check 'variant SKU is searchable' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"E2E-CLASSIC-HOODIE-S"}}' | total)" 1
+PAGES=$(store_search "$PK" '{"entity":"product","pagination":{"skip":1,"take":2}}')
+check 'pagination returns requested page size' "$(jq -r '.results[0].hits | length' <<<"$PAGES")" 2
+check 'pagination preserves total count' "$(jq -r '.results[0].metadata.count' <<<"$PAGES")" "$PUBLISHED"
+
+echo "== Provider routing and batched search"
+wait_for 'seeded Postgres collection index is ready' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Summer\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
+check 'Postgres collection index searches through store endpoint' \
+  "$(store_search "$PK" '{"entity":"product_collection","filters":{"q":"E2E Summer"}}' | total)" 1
+BATCH=$(store_search "$PK" '{"queries":[{"entity":"product","filters":{"handle":"classic-hoodie"}},{"entity":"product_collection","filters":{"q":"E2E Winter"}}]}')
+check 'batched request returns product and collection results' \
+  "$(jq -r '[.results[0].metadata.count,.results[1].metadata.count] | join(",")' <<<"$BATCH")" '1,1'
+
+echo "== Draft visibility and sales channel scoping"
 SC_B=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Channel B"}' | jq -r .sales_channel.id)
 KEY=$(admin -X POST "$MEDUSA/admin/api-keys" -d '{"title":"E2E key B","type":"publishable"}')
 KEY_B_ID=$(jq -r .api_key.id <<<"$KEY"); PK_B=$(jq -r .api_key.token <<<"$KEY")
@@ -91,27 +158,95 @@ PRODUCT_ID=$(admin -X POST "$MEDUSA/admin/products" -d "{
   \"options\":[{\"title\":\"Size\",\"values\":[\"One\"]}],
   \"variants\":[{\"title\":\"One\",\"options\":{\"Size\":\"One\"},\"prices\":[{\"amount\":10,\"currency_code\":\"usd\"}]}]
 }" | jq -r .product.id)
-[ "$PRODUCT_ID" != null ] && ok "created product $PRODUCT_ID in channel B" || ko "create product"
-wait_for "channel B key finds new product" 1 bash -c "$(declare -f store_search total); MEDUSA=$MEDUSA store_search $PK_B products '{\"q\":\"Zebracorn\"}' | total"
-check "default key does not see channel B product" "$(store_search "$PK" products '{"q":"Zebracorn"}' | total)" 0
-check "channel B key sees only channel B products" "$(store_search "$PK_B" products '{}' | total)" 1
+[ "$PRODUCT_ID" != null ] && ok "created product $PRODUCT_ID in channel B" || ko "create channel B product"
+wait_for "channel B key finds its product" 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK_B' -H 'Content-Type: application/json' -d '{\"entity\":\"product\",\"filters\":{\"q\":\"Zebracorn\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
+check "default key does not see channel B product" \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"Zebracorn"}}' | total)" 0
+check "channel B key sees only its product" \
+  "$(store_search "$PK_B" '{"entity":"product","pagination":{"take":100}}' | total)" 1
 
-admin -X POST "$MEDUSA/admin/products/$PRODUCT_ID" -d '{"title":"E2E Yakicorn"}' >/dev/null
-wait_for "update is reindexed" 1 bash -c "$(declare -f store_search total); MEDUSA=$MEDUSA store_search $PK_B products '{\"q\":\"Yakicorn\"}' | total"
-admin -X POST "$MEDUSA/admin/products/$PRODUCT_ID" -d '{"status":"draft"}' >/dev/null
-wait_for "unpublished product is removed" 0 bash -c "$(declare -f store_search total); MEDUSA=$MEDUSA store_search $PK_B products '{\"q\":\"Yakicorn\"}' | total"
+DRAFT_ID=$(admin -X POST "$MEDUSA/admin/products" -d "{
+  \"title\":\"E2E Draft Comet\",\"status\":\"draft\",\"sales_channels\":[{\"id\":\"$SC_B\"}],
+  \"options\":[{\"title\":\"Size\",\"values\":[\"One\"]}],
+  \"variants\":[{\"title\":\"One\",\"options\":{\"Size\":\"One\"},\"prices\":[{\"amount\":10,\"currency_code\":\"usd\"}]}]
+}" | jq -r .product.id)
+wait_for "draft product is indexed in Elasticsearch" 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$DRAFT_ID\" | jq -r 'if .found then 1 else 0 end'"
+check "draft is hidden from store search" \
+  "$(store_search "$PK_B" "{\"entity\":\"product\",\"filters\":{\"id\":\"$DRAFT_ID\"}}" | total)" 0
+
+admin -X POST "$MEDUSA/admin/products/$PRODUCT_ID" -d '{"title":"E2E Yakicorn","material":"e2e-unobtainium"}' >/dev/null
+wait_for "product update is reindexed" 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$PRODUCT_ID\" | jq -r '._source.title == \"E2E Yakicorn\"' | sed 's/true/1/;s/false/0/'"
+check "extra graph field is indexed and filterable" \
+  "$(store_search "$PK_B" '{"entity":"product","filters":{"material":"e2e-unobtainium"}}' | total)" 1
 admin -X DELETE "$MEDUSA/admin/products/$PRODUCT_ID" >/dev/null
+wait_for "deleted product is removed from Elasticsearch" 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$PRODUCT_ID\" | jq -r 'if .found then 1 else 0 end'"
 
-echo "== Categories"
+echo "== Category sync"
 CAT_ID=$(admin -X POST "$MEDUSA/admin/product-categories" -d '{"name":"E2E Gizmotron","is_active":true,"is_internal":false}' | jq -r .product_category.id)
-wait_for "new category is searchable" 1 bash -c "$(declare -f store_search total); MEDUSA=$MEDUSA store_search $PK categories '{\"q\":\"Gizmotron\"}' | total"
+wait_for "new category is searchable" 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_category\",\"filters\":{\"q\":\"Gizmotron\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
 admin -X DELETE "$MEDUSA/admin/product-categories/$CAT_ID" >/dev/null
-wait_for "deleted category is removed" 0 bash -c "$(declare -f store_search total); MEDUSA=$MEDUSA store_search $PK categories '{\"q\":\"Gizmotron\"}' | total"
+wait_for "deleted category disappears from search" 0 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_category\",\"filters\":{\"q\":\"Gizmotron\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
+
+echo "== Related entity sync"
+SYNC_DOC=$(curl -s "$ES/$(product_index)/_doc/$(store_search "$PK" '{"entity":"product","filters":{"handle":"classic-hoodie"}}' | jq -r '.results[0].hits[0].id')")
+SYNC_ID=$(jq -r '._source.id' <<<"$SYNC_DOC")
+VARIANT_ID=$(jq -r '._source.variants[0].id' <<<"$SYNC_DOC")
+OLD_SKU=$(jq -r '._source.variants[0].sku' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d '{"sku":"E2E-SYNC-SKU-001"}' >/dev/null
+wait_for 'variant SKU update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.variants[] | select(.id == \"$VARIANT_ID\") | .sku == \"E2E-SYNC-SKU-001\"' | sed 's/true/1/;s/false/0/'"
+check 'updated variant SKU is searchable' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"E2E-SYNC-SKU-001"}}' | total)" 1
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d "{\"sku\":\"$OLD_SKU\"}" >/dev/null
+
+TAG_ID=$(jq -r '._source.tags[0].id' <<<"$SYNC_DOC")
+OLD_TAG=$(jq -r '._source.tags[0].value' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/product-tags/$TAG_ID" -d '{"value":"E2E Updated Tag"}' >/dev/null
+wait_for 'tag value update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.tags[] | select(.id == \"$TAG_ID\") | .value == \"E2E Updated Tag\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/product-tags/$TAG_ID" -d "{\"value\":\"$OLD_TAG\"}" >/dev/null
+
+COLLECTION_ID=$(jq -r '._source.collection.id' <<<"$SYNC_DOC")
+OLD_COLLECTION_TITLE=$(jq -r '._source.collection.title' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/collections/$COLLECTION_ID" -d '{"title":"E2E Summer Updated"}' >/dev/null
+wait_for 'collection title update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.collection.title == \"E2E Summer Updated\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/collections/$COLLECTION_ID" -d "{\"title\":\"$OLD_COLLECTION_TITLE\"}" >/dev/null
+
+TYPE_ID=$(jq -r '._source.type.id' <<<"$SYNC_DOC")
+OLD_TYPE=$(jq -r '._source.type.value' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/product-types/$TYPE_ID" -d '{"value":"E2E Apparel Updated"}' >/dev/null
+wait_for 'product type update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.type.value == \"E2E Apparel Updated\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/product-types/$TYPE_ID" -d "{\"value\":\"$OLD_TYPE\"}" >/dev/null
+
+CAT_SYNC_ID=$(jq -r '._source.categories[0].id' <<<"$SYNC_DOC")
+OLD_CAT_NAME=$(jq -r '._source.categories[0].name' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d '{"name":"E2E Apparel Renamed"}' >/dev/null
+wait_for 'category rename reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.categories[] | select(.id == \"$CAT_SYNC_ID\") | .name == \"E2E Apparel Renamed\"' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d "{\"name\":\"$OLD_CAT_NAME\"}" >/dev/null
+
+# The sales-channel products link route is POST /admin/sales-channels/:id/products.
+# It links the relation but emits no event from products.ts; update the product
+# once to index the link, then verify the followed sales-channel.deleted event.
+SC_SYNC=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Sync Channel"}')
+SC_SYNC_ID=$(jq -r '.sales_channel.id' <<<"$SC_SYNC")
+admin -X POST "$MEDUSA/admin/sales-channels/$SC_SYNC_ID/products" -d "{\"add\":[\"$SYNC_ID\"]}" >/dev/null
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID" -d '{"title":"Classic Hoodie"}' >/dev/null
+wait_for 'product update indexes temporary sales channel link' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
+wait_for 'sales channel deletion removes channel from product document' 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+
+echo "== Postgres collection index live sync"
+LIVE_COLLECTION=$(admin -X POST "$MEDUSA/admin/collections" -d '{"title":"E2E Live Collection"}')
+LIVE_COLLECTION_ID=$(jq -r '.collection.id' <<<"$LIVE_COLLECTION")
+wait_for 'new Postgres collection is searchable' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Live Collection\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
+admin -X DELETE "$MEDUSA/admin/collections/$LIVE_COLLECTION_ID" >/dev/null
+wait_for 'deleted Postgres collection disappears' 0 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Live Collection\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
 
 # cleanup
+admin -X DELETE "$MEDUSA/admin/products/$DRAFT_ID" >/dev/null
 admin -X POST "$MEDUSA/admin/api-keys/$KEY_B_ID/revoke" >/dev/null
 admin -X DELETE "$MEDUSA/admin/api-keys/$KEY_B_ID" >/dev/null
 admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_B" >/dev/null
+[ -z "${SC_SYNC_ID:-}" ] || admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
+[ -z "${LIVE_COLLECTION_ID:-}" ] || admin -X DELETE "$MEDUSA/admin/collections/$LIVE_COLLECTION_ID" >/dev/null
 
 echo
 echo "passed: $pass  failed: $fail"

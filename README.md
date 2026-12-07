@@ -2,7 +2,7 @@
   <img src="https://images.contentstack.io/v3/assets/bltefdd0b53724fa2ce/blt280217a63b82a734/6202d3378b1f312528798412/elastic-logo.svg" width="200" height="auto" />
 </p>
 
-# Medusa Elasticsearch Plugin
+# Medusa Elasticsearch Search Provider
 
 <p>
 	<a href="https://www.npmjs.com/package/medusa-plugin-elasticsearch"><img alt="NPM Version" src="https://img.shields.io/npm/v/medusa-plugin-elasticsearch.svg" height="20"/></a>
@@ -11,419 +11,260 @@
 	<a href="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/peterborodatyy/medusa-plugin-elasticsearch" height="20"/></a>
 	<a href="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/graphs/contributors"><img alt="Contributors" src="https://img.shields.io/github/contributors/peterborodatyy/medusa-plugin-elasticsearch.svg" height="20"/></a>
 	<a href="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/issues"><img alt="Issues" src="https://img.shields.io/github/issues/peterborodatyy/medusa-plugin-elasticsearch?style=flat" height="20"/></a>
-	<a href="https://x.com/intent/tweet?text=Checkout%20the%20Medusa.js%20Elasticsearch%20plugin%20for%20v2&url=https://github.com/peterborodatyy/medusa-plugin-elasticsearch&hashtags=medusa,elastic,elasticsearch"><img alt="Share on X" src="https://img.shields.io/badge/share-on%20X-black?logo=x&logoColor=white" height="20"/></a>
-	<a href="https://www.reddit.com/submit?url=https://github.com/peterborodatyy/medusa-plugin-elasticsearch&title=Medusa.js%20Elasticsearch%20Plugin%20for%20v2"><img alt="Share on Reddit" src="https://img.shields.io/badge/share-on%20Reddit-FF4500?logo=reddit&logoColor=white" height="20"/></a>
+	<a href="https://x.com/intent/tweet?text=Checkout%20the%20Medusa.js%20Elasticsearch%20provider&url=https://github.com/peterborodatyy/medusa-plugin-elasticsearch&hashtags=medusa,elastic,elasticsearch"><img alt="Share on X" src="https://img.shields.io/badge/share-on%20X-black?logo=x&logoColor=white" height="20"/></a>
+	<a href="https://www.reddit.com/submit?url=https://github.com/peterborodatyy/medusa-plugin-elasticsearch&title=Medusa%20Elasticsearch%20Search%20Provider"><img alt="Share on Reddit" src="https://img.shields.io/badge/share-on%20Reddit-FF4500?logo=reddit&logoColor=white" height="20"/></a>
 </p>
 
-Elasticsearch search plugin for **Medusa v2**. Provides automatic product and category indexing, full-text search, and admin sync capabilities powered by Elasticsearch.
+Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa **2.23 and later** and uses Medusa's index definitions, store search route, and admin reindex APIs.
 
 ## Features
 
-- **Product and category indexing** with real-time sync on create, update, and delete events
-- **Full reindex** via admin API endpoint or scheduled job (daily at midnight)
-- **Batch syncing** with pagination (50 items per batch) for large catalogs
-- **Smart filtering** -- only published products and active/non-internal categories are indexed
-- **Custom document transformers** per index type
-- **Configurable Elasticsearch mappings**, analyzers, and tokenizers
-- **Search API** for products (`POST /store/products/search`) and categories (`POST /store/categories/search`)
-- **Admin API** at `POST /admin/elasticsearch/sync` with authentication
-- **Admin UI** settings page at `/settings/elasticsearch` with sync button and search testing
-- **Workflow compensation** -- automatic rollback on indexing failures
-- Built as a Medusa v2 module with workflows, subscribers, and scheduled jobs
-
----
+- Ready-made product and category index definitions, kept in sync by Medusa's Search Module, with zero-downtime reindexing.
+- Works next to Medusa's Postgres search provider; each index picks its provider.
+- Weighted free text search and typo tolerance.
+- `all`, `any`, and `last` match strategies.
+- Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
+- Sorting, value/range/stats facets, highlighting, distinct values, minimum score, and scores.
+- Elasticsearch index settings and mappings customization.
+- **Not supported yet:** vector or semantic search, cursor pagination, and query time locales.
 
 ## Prerequisites
 
-- [Medusa v2](https://docs.medusajs.com/) application (v2.5.0+)
-- Elasticsearch 9.x instance or [Elastic Cloud](https://www.elastic.co/cloud)
+- Medusa 2.23 or later.
+- Elasticsearch 9.x or Elastic Cloud.
 
----
+Tested end to end with Medusa 2.23.2 and 2.24.0-preview, and Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth).
 
 ## Installation
 
-1\. Install the plugin in your Medusa project:
+Install the package:
 
 ```bash
 npm install medusa-plugin-elasticsearch
 ```
 
-2\. Set environment variables in `.env`:
-
-```bash
-ELASTIC_CLOUD_ID=your_cloud_id
-ELASTIC_USER_NAME=your_username
-ELASTIC_PASSWORD=your_password
-```
-
-Or for a local Elasticsearch 9.x instance:
-
-```bash
-ELASTIC_NODE=http://localhost:9200
-```
-
-3\. Register the plugin and module in `medusa-config.ts`:
+Register it as a Search Module provider in `medusa-config.ts`. Medusa registers a Postgres search provider by default, and configuring the Search Module replaces that default, so list both and make Elasticsearch the default:
 
 ```ts
-import { defineConfig } from "@medusajs/framework/utils"
+import { defineConfig } from '@medusajs/framework/utils'
 
 export default defineConfig({
-  // Register the plugin (loads subscribers, API routes, workflows, jobs)
-  plugins: [
-    {
-      resolve: "medusa-plugin-elasticsearch",
-      options: {},
-    },
-  ],
-  // Register the Elasticsearch module
   modules: [
     {
-      resolve: "medusa-plugin-elasticsearch/modules/elasticsearch",
+      resolve: '@medusajs/medusa/search',
       options: {
-        config: {
-          // Option A: Elastic Cloud
-          cloud: {
-            id: process.env.ELASTIC_CLOUD_ID,
+        default_provider: 'search-elasticsearch',
+        providers: [
+          // Medusa's default provider. Keep it so indexes that move to
+          // Elasticsearch can drop their old Postgres versions.
+          {
+            resolve: '@medusajs/medusa/search-postgres',
+            id: 'postgres',
+            options: { engine: 'native' },
           },
-          auth: {
-            username: process.env.ELASTIC_USER_NAME,
-            password: process.env.ELASTIC_PASSWORD,
-          },
-          // Option B: Local instance
-          // node: process.env.ELASTIC_NODE,
-        },
-        settings: {
-          products: {
-            // Optional: custom Elasticsearch mappings
-            mappings: {
-              properties: {
-                id: { type: "keyword" },
-                title: { type: "text" },
-                description: { type: "text" },
-                handle: { type: "keyword" },
-              },
-            },
-            // Optional: custom index settings (analyzers, tokenizers)
-            settings: {
-              analysis: {
-                tokenizer: {
-                  autocomplete: {
-                    type: "edge_ngram",
-                    min_gram: 2,
-                    max_gram: 10,
-                    token_chars: ["letter", "digit"],
-                  },
-                },
-                analyzer: {
-                  autocomplete_index: {
-                    type: "custom",
-                    tokenizer: "autocomplete",
-                    filter: ["lowercase"],
-                  },
-                },
+          {
+            resolve: 'medusa-plugin-elasticsearch/providers/elasticsearch',
+            id: 'elasticsearch',
+            options: {
+              config: {
+                node: process.env.ELASTIC_NODE ?? 'http://localhost:9200',
               },
             },
           },
-          categories: {
-            mappings: {
-              properties: {
-                id: { type: "keyword" },
-                name: { type: "text" },
-                handle: { type: "keyword" },
-                description: { type: "text" },
-              },
-            },
-          },
-        },
+        ],
       },
     },
   ],
 })
 ```
 
----
+Indexes without a `provider` use `default_provider`. An index can still opt into Postgres with `provider: 'search-postgres'`.
 
-## Upgrading to 1.2.0
+The Elasticsearch provider identifier is `search-elasticsearch`.
 
-### What changed
-
-- Indexes are no longer deleted and recreated on startup. Missing indexes are created, and mappings of existing indexes are updated additively.
-- `POST /admin/elasticsearch/sync` accepts `{ "recreate": true }` to delete and recreate all indexes before syncing.
-- `products` and `categories` get default keyword mappings (`id`, `handle`, `sales_channel_ids`, and others).
-- Store search is scoped to the sales channels of the request's publishable API key.
-- Store search `filter` accepts a limited set of query types, `limit` is capped at 100, and `q` is optional (see [API Endpoints](#api-endpoints)).
-- The `searchableAttributes` and `attributesToRetrieve` index options are applied to searches.
-
-### How to migrate
-
-1. Update the package and restart Medusa.
-2. Run a full sync so every product gets `sales_channel_ids`. If the startup logs show a mapping conflict, include `{ "recreate": true }` so the indexes are rebuilt with the new mappings:
-
-```bash
-curl -X POST http://localhost:9000/admin/elasticsearch/sync \
-  -H "Authorization: Bearer <admin token>" \
-  -H "Content-Type: application/json" \
-  -d '{ "recreate": true }'
-```
-
-3. If your storefront sends `filter` with query types other than `term`, `terms`, `range`, `exists`, `match`, `match_phrase`, `ids`, `prefix`, or `bool`, or uses `limit` above 100, update those requests.
-
----
-
-## Options
-
-### Module Options
-
-| Name | Description | Required |
-|------|-------------|----------|
-| `config` | Elasticsearch [client configuration](https://www.elastic.co/guide/en/elasticsearch/client/javascript-api/current/client-connecting.html) (cloud, auth, node, etc.) | true |
-| `settings` | Index configurations keyed by index name (`products`, `categories`, or custom) | false |
-
-### Index Options (per index in `settings`)
-
-| Name | Description | Required |
-|------|-------------|----------|
-| `transformer` | Custom document transformer function | false |
-| `mappings` | Elasticsearch [mapping configuration](https://www.elastic.co/guide/en/elasticsearch/reference/current/mapping.html) | false |
-| `settings` | Elasticsearch [index settings](https://www.elastic.co/guide/en/elasticsearch/reference/current/index-modules.html) (analyzers, tokenizers, normalizers) | false |
-| `searchableAttributes` | Fields searched by the `q` text query | false |
-| `attributesToRetrieve` | Fields returned in each hit's `_source` | false |
-
-The built-in `products` and `categories` indexes receive default keyword mappings. At startup, missing indexes are created and mappings are updated additively. Existing indexes and their documents are never deleted during startup. If a mapping update conflicts, recreate indexes with `POST /admin/elasticsearch/sync` and `{ "recreate": true }`, then run a full sync.
-
----
-
-## API Endpoints
-
-### Store: Search Products
-
-```
-POST /store/products/search
-```
-
-Search products indexed in Elasticsearch. No authentication required.
-The optional `filter` accepts only `term`, `terms`, `range`, `exists`, `match`, `match_phrase`, `ids`, `prefix`, and `bool` queries. Bool supports `must`, `filter`, `should`, `must_not`, `minimum_should_match`, and `boost`. Filters allow at most 5 nested bool levels, 50 leaf clauses, and 100 values per `terms` clause. `limit` is capped at 100 and `offset + limit` at 10,000.
-
-Product results are scoped to the publishable key's sales channels. Documents without the indexed sales channel field remain visible until reindexed. Run a full sync after upgrading so products receive `sales_channel_ids`.
-
-**Request body:**
-
-```json
-{
-  "q": "sweatshirt",
-  "offset": 0,
-  "limit": 20,
-  "filter": {}
-}
-```
-
-### Store: Search Categories
-
-```
-POST /store/categories/search
-```
-
-Search product categories. No authentication required.
-
-**Request body:**
-
-```json
-{
-  "q": "electronics",
-  "offset": 0,
-  "limit": 20
-}
-```
-
-**Response:** Standard Elasticsearch search response with `hits`.
-
-### Admin: Trigger Full Sync
-
-```
-POST /admin/elasticsearch/sync
-```
-
-Triggers a full reindex of all products and categories. Requires admin authentication (session, bearer, or API key).
-Pass `{ "recreate": true }` to delete and recreate all configured indexes before the sync starts. This is intended for resolving incompatible mapping changes.
-
-**Response:**
-
-```json
-{
-  "message": "Syncing products to Elasticsearch"
-}
-```
-
-The sync runs asynchronously, processing items in batches of 50.
-
----
-
-## Automatic Syncing
-
-### Real-time Events
-
-The plugin automatically syncs on these events:
-
-**Products:**
-- `product.created` -- indexes the new product
-- `product.updated` -- re-indexes the updated product
-- `product.deleted` -- removes the product from the index
-
-**Categories:**
-- `product-category.created` -- indexes the new category
-- `product-category.updated` -- re-indexes the updated category
-- `product-category.deleted` -- removes the category from the index
-
-### Indexing Rules
-
-- **Products**: Only `published` products are indexed. Draft/unpublished products are removed from the index.
-- **Categories**: Only `is_active: true` and `is_internal: false` categories are indexed. Inactive or internal categories are removed.
-
-### Scheduled Reindex
-
-A scheduled job runs daily at midnight to trigger a full reindex via the `elasticsearch.sync` event.
-
-### Manual Reindex
-
-Use the admin API endpoint or emit the event directly:
+For Elastic Cloud or a secured cluster, pass the Elasticsearch client's `cloud` (or `node`) and `auth` options. `auth` takes `{ username, password }` or an API key, `{ apiKey: process.env.ELASTIC_API_KEY }`:
 
 ```ts
-const eventBus = container.resolve("event_bus")
-await eventBus.emit({ name: "elasticsearch.sync", data: {} })
-```
-
----
-
-## Workflows
-
-The plugin exports workflows for direct use:
-
-```ts
-import {
-  syncProductsToElasticsearchWorkflow,
-  deleteProductsFromElasticsearchWorkflow,
-  syncCategoriesToElasticsearchWorkflow,
-  deleteCategoriesFromElasticsearchWorkflow,
-} from "medusa-plugin-elasticsearch/workflows"
-
-// Sync specific products
-await syncProductsToElasticsearchWorkflow(container).run({
-  input: { ids: ["prod_01ABC"] },
-})
-
-// Sync specific categories
-await syncCategoriesToElasticsearchWorkflow(container).run({
-  input: { ids: ["pcat_01ABC"] },
-})
-
-// Delete from index
-await deleteProductsFromElasticsearchWorkflow(container).run({
-  input: { ids: ["prod_01ABC"] },
-})
-
-await deleteCategoriesFromElasticsearchWorkflow(container).run({
-  input: { ids: ["pcat_01ABC"] },
-})
-```
-
----
-
-## Custom Transformer
-
-By default, products are indexed with a built-in transformer that flattens variant data, tags, categories, and collections. Categories are indexed with parent/children metadata. You can override either:
-
-```ts
-{
-  settings: {
-    products: {
-      transformer: (product) => ({
-        id: product.id,
-        title: product.title,
-        description: product.description,
-        handle: product.handle,
-        thumbnail: product.thumbnail,
-      }),
-    },
-    categories: {
-      transformer: (category) => ({
-        id: category.id,
-        name: category.name,
-        handle: category.handle,
-      }),
+options: {
+  config: {
+    cloud: { id: process.env.ELASTIC_CLOUD_ID! },
+    auth: {
+      username: process.env.ELASTIC_USER_NAME!,
+      password: process.env.ELASTIC_PASSWORD!,
     },
   },
 }
 ```
 
----
+## Index definitions
 
-## Architecture
+Create `src/search/product.ts` and `src/search/category.ts`:
 
-```
-src/
-  admin/                        # Admin UI extension
-    lib/sdk.ts                  # Medusa JS SDK client
-    routes/settings/elasticsearch/
-      page.tsx                  # Settings page (sync + search testing)
-  modules/elasticsearch/        # Elasticsearch module
-    index.ts                    # Module definition (Module())
-    service.ts                  # ES client service
-    types.ts                    # Type definitions
-    loaders/initialize.ts       # Index initialization on startup
-  subscribers/
-    product-upsert.ts           # Sync on product.created / product.updated
-    product-deleted.ts          # Remove on product.deleted
-    category-upsert.ts          # Sync on product-category.created / updated
-    category-deleted.ts         # Remove on product-category.deleted
-    elasticsearch-sync.ts       # Full reindex (products + categories)
-  workflows/
-    sync-products-to-elasticsearch.ts       # Fetch + index products
-    delete-products-from-elasticsearch.ts   # Delete products from index
-    sync-categories-to-elasticsearch.ts     # Fetch + index categories
-    delete-categories-from-elasticsearch.ts # Delete categories from index
-    index.ts                                # Workflow exports
-  api/
-    middlewares.ts              # Validation + admin auth
-    store/products/search/      # POST /store/products/search
-    store/categories/search/    # POST /store/categories/search
-    admin/elasticsearch/sync/   # POST /admin/elasticsearch/sync
-  jobs/
-    elasticsearch-reindex.ts    # Daily scheduled reindex
-  utils/
-    transformer.ts              # Default product + category transformers
-  types/
-    index.ts                    # Public type exports
+```ts
+import { defineProductSearchIndex } from 'medusa-plugin-elasticsearch/indexes'
+
+export default defineProductSearchIndex()
 ```
 
----
+```ts
+import { defineCategorySearchIndex } from 'medusa-plugin-elasticsearch/indexes'
+
+export default defineCategorySearchIndex()
+```
+
+Then create the Elasticsearch indexes and start Medusa:
+
+```bash
+npx medusa db:migrate
+npx medusa develop
+```
+
+`db:migrate` creates a versioned physical index (for example `product_v1`). On startup, Medusa fills empty indexes from the database and then keeps them in sync through product and category events. When you change an index definition, run `db:migrate` again: Medusa builds a new version, fills it, and swaps it in.
+
+These helpers define indexes named `product` and `product_category`:
+
+| Index | Fields |
+| --- | --- |
+| `product` | `id`, `title`, `subtitle`, `description`, `handle`, `status`, `thumbnail`, `created_at`, `updated_at`, `collection` (`id`, `title`, `handle`), `type` (`id`, `value`), `categories[]` (`id`, `name`, `handle`), `tags[]` (`id`, `value`), `variants[]` (`id`, `title`, `sku`, `barcode`), `options` (option values), `sales_channel_ids` |
+| `product_category` | `id`, `name`, `handle`, `description`, `is_active`, `is_internal`, `parent_category_id`, `rank`, `created_at` |
+
+Filterable: `id`, `handle`, `status`, `created_at`, `updated_at`, `collection.*`, `type.*`, `categories.*`, `tags.*`, `variants.id`/`sku`/`barcode`, `options`, `sales_channel_ids` on products; `id`, `handle`, `is_active`, `is_internal`, `parent_category_id` on categories. Facetable: `status`, `collection.title`, `type.value`, `categories.id`, `categories.name`, `tags.value`, `options`. Sortable: `title`, `created_at`, `updated_at` (products); `name`, `rank` (categories).
+
+The product index holds products of every status; Medusa filters storefront results (see below). The category index holds only active, non-internal categories, because Medusa does not scope category searches.
+
+Their options accept `name`, `provider`, `fields`, `graph_fields`, and `events`. Fields you pass are added to, or replace, the built-in ones; list the matching `query.graph` fields in `graph_fields` so they are read from the database:
+
+```ts
+import { search } from '@medusajs/framework/utils'
+import { defineProductSearchIndex } from 'medusa-plugin-elasticsearch/indexes'
+
+export default defineProductSearchIndex({
+  fields: {
+    material: search.keyword().searchable().filterable().facetable(),
+  },
+  graph_fields: ['material'],
+})
+```
+
+For documents built differently (prices, data from other modules), write your own index with Medusa's `defineSearchIndex` and set `provider: 'search-elasticsearch'`.
+
+For example, a product index can be exposed through `POST /store/search` after enabling the route middleware described below. Keep `status` and `sales_channel_ids` filterable on the product index so Medusa can scope storefront results to published products and the request's sales channels.
+
+## Storefront search
+
+Opt the indexes into the public search endpoint with `configureStoreSearch` in `src/api/middlewares.ts`:
+
+```ts
+import { configureStoreSearch, defineMiddlewares } from '@medusajs/framework/http'
+
+export default defineMiddlewares({
+  routes: [
+    {
+      matcher: '/store/search',
+      middlewares: [
+        configureStoreSearch({
+          allowed_indexes: { product: true, product_category: true },
+        }),
+      ],
+    },
+  ],
+})
+```
+
+Send a publishable API key and a Search Module query:
+
+```http
+POST /store/search
+x-publishable-api-key: pk_...
+Content-Type: application/json
+```
+
+```json
+{
+  "entity": "product",
+  "filters": { "q": "hoodie", "categories.name": "Apparel" },
+  "pagination": { "skip": 0, "take": 20, "order": { "title": "ASC" } },
+  "search_options": { "facets": ["categories.name"] }
+}
+```
+
+The response contains a `results` array. Each result has `hits`, `facets` when requested, and `metadata`:
+
+```json
+{
+  "results": [
+    {
+      "hits": [{ "id": "prod_...", "document": { "title": "Classic Hoodie" } }],
+      "facets": { "categories.name": { "type": "value", "values": [{ "value": "Apparel", "count": 1 }] } },
+      "metadata": { "skip": 0, "take": 20, "count": 1 }
+    }
+  ]
+}
+```
+
+Product searches are scoped by Medusa to published products and the sales channels attached to the request's publishable key, provided the index declares the corresponding filterable fields.
+
+## Admin
+
+The dashboard's **Settings → Search** page lists the indexes with their provider, status, and fields, and can reindex or delete them. The same is available through the API: `GET /admin/search-indexes`, and `POST /admin/search-indexes/:id/reindex`, for example:
+
+```bash
+# Full rebuild into a new index version, swapped in when it is complete.
+curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{}'
+
+# Refresh only what changed since a point in time, in the live index.
+curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"strategy":"in_place","since":"2026-12-07T09:00:00Z"}'
+
+# Refresh specific documents.
+curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"strategy":"in_place","filters":{"id":["prod_..."]}}'
+```
+
+## Production notes
+
+- **Event throughput.** Index updates run as event subscribers. Medusa's Redis event bus handles one event at a time by default; raise it with `workerOptions: { concurrency: 10 }` in the `@medusajs/medusa/event-bus-redis` options if large imports sync slowly. In our tests this roughly doubled live sync speed. A full reindex does not depend on it (5,000 products reindex in about 11 seconds on a single node).
+- **Imports through scripts.** A `medusa exec` script can exit before the events of its last workflow are sent, so the last batch is not indexed. After an import, run an `in_place` reindex with `since` set to the import start (see [Admin](#admin)).
+- **Sales channel links.** Linking products to a sales channel through `POST /admin/sales-channels/:id/products` emits no product event, so the product documents keep their old `sales_channel_ids` until the product changes or the index is reindexed. Channels set when a product is created are indexed right away.
+- **Rate limits.** When Elasticsearch rejects writes with HTTP 429, the provider reports them as rate limits and Medusa retries with backoff.
+- **Facets on numbers.** Medusa allows only `range` facets on numeric and date fields by default. To also get `stats` or `value` facets, list them: `search.float().facetable({ types: ['range', 'stats', 'value'] })`.
+
+## Provider options
+
+| Option | Description |
+| --- | --- |
+| `config` | Elasticsearch JavaScript client's connection options, such as `node`, `cloud`, and `auth`. |
+| `index_settings` | Optional Elasticsearch `IndicesIndexSettings` merged into each index. |
+
+On a single-node cluster, set `index_settings: { number_of_replicas: 0 }` to keep indexes green.
+
+For per field Elasticsearch mapping/options, use `provider_options.elasticsearch` on that field. For index level Elasticsearch settings or mappings, use `settings.provider_options.elasticsearch.settings` and `settings.provider_options.elasticsearch.mappings` in the index definition. These are escape hatches for Elasticsearch specific configuration.
+
+## Upgrading from 1.x
+
+Version 2.0 removes the standalone Medusa module and its plugin registration, custom store search routes, admin settings UI and sync route, workflows, subscribers, and scheduled job. The package now implements Medusa's Search Module provider API and requires Medusa 2.23 or later. The 1.x release line remains available for Medusa versions below 2.23.
+
+Steps:
+
+1. Remove the `medusa-plugin-elasticsearch` entry from `plugins` and the `medusa-plugin-elasticsearch/modules/elasticsearch` module from `medusa-config.ts`.
+2. Register the Search Module providers as shown in [Installation](#installation).
+3. Add index definitions under `src/search/` and opt them into `/store/search` with `configureStoreSearch`.
+4. Run `npx medusa db:migrate`, then start Medusa. If your store already had a Medusa search index on Postgres (the Medusa starter ships `src/search/product.ts`), migrate moves it to Elasticsearch and the first start fills it.
+5. Delete the 1.x indexes, which 2.0 no longer uses: `curl -X DELETE "$ELASTIC_NODE/products,categories"` (or your custom 1.x index names).
+
+In the storefront, replace the old `POST /store/products/search` and `POST /store/categories/search` calls with `POST /store/search`: send `entity: "product"` or `entity: "product_category"`, the text as `filters.q`, field filters in `filters`, paging and sorting in `pagination`, and facets and highlighting in `search_options` (see [Storefront search](#storefront-search)).
 
 ## Roadmap
 
-Planned features for future releases:
-
-- [ ] **i18n / multi-language support** -- index per locale or field-suffix strategy for multilingual storefronts
-- [x] ~~**Admin UI extension** -- dashboard widget with sync button, index status, and document counts~~
-- [ ] **Configurable reindex schedule** -- allow custom cron expressions via module options
-- [ ] **Collection indexing** -- sync product collections alongside products and categories
-- [ ] **Aggregation helpers** -- pre-built faceted search support (price ranges, categories, tags)
-- [ ] **Geo-search support** -- location-based product search leveraging Elasticsearch's geo queries
-- [ ] **Index aliasing** -- zero-downtime reindexing using Elasticsearch index aliases
-- [ ] **Bulk reindex CLI command** -- one-time full reindex via Medusa CLI
-
----
-
-## Additional Resources
-
-- [Medusa v2 Documentation](https://docs.medusajs.com/)
-- [Medusa Plugin Guide](https://docs.medusajs.com/learn/fundamentals/plugins)
-- [Elasticsearch Node.js Client v9](https://github.com/elastic/elasticsearch-js)
-- [Elasticsearch Reference](https://www.elastic.co/guide/en/elasticsearch/reference/current/index.html)
-
----
+- Vector and semantic search.
+- Cursor pagination.
+- Query time locales.
+- OpenSearch support.
 
 ## Contributing
 
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution guidance.
 
 ## License
 

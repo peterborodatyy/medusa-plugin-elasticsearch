@@ -1,0 +1,228 @@
+import {
+  defineSearchIndex,
+  graphConsume,
+  graphSeed,
+  search,
+} from '@medusajs/framework/utils'
+
+const productFields = search.define({
+  id: search.keyword().filterable(),
+  title: search.text().searchable({ weight: 5 }).sortable(),
+  subtitle: search.text().searchable({ weight: 2 }),
+  description: search.text().searchable({ weight: 2 }),
+  handle: search.keyword().filterable(),
+  status: search.keyword().filterable().facetable(),
+  thumbnail: search.keyword().retrievable(),
+  created_at: search.date().filterable().sortable(),
+  updated_at: search.date().filterable().sortable(),
+  collection: search.object({
+    id: search.keyword().filterable(),
+    title: search.text().searchable().filterable().facetable(),
+    handle: search.keyword().filterable(),
+  }),
+  type: search.object({
+    id: search.keyword().filterable(),
+    value: search.keyword().filterable().facetable(),
+  }),
+  categories: search
+    .object({
+      id: search.keyword().filterable().facetable(),
+      name: search.text().searchable({ weight: 2 }).filterable().facetable(),
+      handle: search.keyword().filterable(),
+    })
+    .array(),
+  tags: search
+    .object({
+      id: search.keyword().filterable(),
+      value: search.keyword().filterable().facetable().searchable(),
+    })
+    .array(),
+  variants: search
+    .object({
+      id: search.keyword().filterable(),
+      title: search.text().searchable(),
+      sku: search.keyword().filterable().searchable({ weight: 4 }),
+      barcode: search.keyword().filterable(),
+    })
+    .array(),
+  options: search.keyword().array().filterable().facetable(),
+  sales_channel_ids: search.keyword().array().filterable(),
+})
+
+// Every event that can change a product document. Creating a tag, type,
+// collection or category links no products yet, so only updates and deletes
+// of those are followed.
+const events = [
+  'product.created',
+  'product.updated',
+  'product.deleted',
+  'product-variant.created',
+  'product-variant.updated',
+  'product-variant.deleted',
+  'product-option.created',
+  'product-option.updated',
+  'product-option.deleted',
+  'product-option-value.updated',
+  'product-option-value.deleted',
+  'product-category.updated',
+  'product-category.deleted',
+  'product-collection.updated',
+  'product-collection.deleted',
+  'product-tag.updated',
+  'product-tag.deleted',
+  'product-type.updated',
+  'product-type.deleted',
+  'sales-channel.deleted',
+]
+
+const graphFields = [
+  'id',
+  'title',
+  'subtitle',
+  'description',
+  'handle',
+  'status',
+  'thumbnail',
+  'created_at',
+  'updated_at',
+  'collection.id',
+  'collection.title',
+  'collection.handle',
+  'type.id',
+  'type.value',
+  'categories.id',
+  'categories.name',
+  'categories.handle',
+  'tags.id',
+  'tags.value',
+  'variants.id',
+  'variants.title',
+  'variants.sku',
+  'variants.barcode',
+  'options.values.value',
+  'sales_channels.id',
+]
+
+async function resolveProductIds(
+  event: any,
+  { container }: any
+): Promise<string[]> {
+  const rows = (Array.isArray(event.data) ? event.data : [event.data]).filter(
+    Boolean
+  )
+  const ids = rows.map((row: any) => row.id).filter(Boolean)
+  if (event.name.startsWith('product.')) return ids
+  if (event.name === 'sales-channel.deleted') {
+    // The channel's product links are gone by now; the index still has them.
+    if (!ids.length) return []
+    const found: string[] = []
+    for (let skip = 0; ; skip += 200) {
+      const { search_result: result } = await container.query.search({
+        entity: 'product',
+        fields: ['id'],
+        filters: { sales_channel_ids: ids },
+        pagination: { skip, take: 200 },
+      })
+      found.push(...result.hits.map((hit: any) => hit.id))
+      if (result.hits.length < 200) return found
+    }
+  }
+  const related: Record<
+    string,
+    { entity: string; fields: string[]; pick: (row: any) => any[] }
+  > = {
+    'product-variant': {
+      entity: 'product_variant',
+      fields: ['product_id'],
+      pick: (row) => [row.product_id],
+    },
+    'product-option': {
+      entity: 'product_option',
+      fields: ['product_id'],
+      pick: (row) => [row.product_id],
+    },
+    'product-option-value': {
+      entity: 'product_option_value',
+      fields: ['option.product_id'],
+      pick: (row) => [row.option?.product_id],
+    },
+    'product-category': {
+      entity: 'product_category',
+      fields: ['products.id'],
+      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+    },
+    'product-collection': {
+      entity: 'product_collection',
+      fields: ['products.id'],
+      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+    },
+    'product-tag': {
+      entity: 'product_tag',
+      fields: ['products.id'],
+      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+    },
+    'product-type': {
+      entity: 'product_type',
+      fields: ['products.id'],
+      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+    },
+  }
+  const mapping = related[event.name.split('.')[0]]
+  if (!mapping || !ids.length) return []
+  const { data = [] } = await container.query.graph({
+    entity: mapping.entity,
+    fields: mapping.fields,
+    filters: { id: ids },
+    withDeleted: event.name.endsWith('.deleted'),
+  })
+  return data
+    .filter(Boolean)
+    .flatMap((row: any) => mapping.pick(row))
+    .filter(Boolean)
+}
+
+function transformProducts(rows: any[]) {
+  return rows.map(({ sales_channels, ...row }) => ({
+    ...row,
+    options: (row.options ?? []).flatMap((option: any) =>
+      (option?.values ?? []).map((value: any) => value?.value).filter(Boolean)
+    ),
+    sales_channel_ids: (sales_channels ?? [])
+      .map((channel: any) => channel?.id)
+      .filter(Boolean),
+  }))
+}
+
+export type ProductSearchIndexOptions = {
+  name?: string
+  provider?: string
+  fields?: Record<string, any>
+  events?: string[]
+  /** Extra `query.graph` fields to read, e.g. for fields added through `fields`. */
+  graph_fields?: string[]
+}
+
+export function defineProductSearchIndex(
+  options: ProductSearchIndexOptions = {}
+) {
+  const fields = search.define({
+    ...productFields.schema,
+    ...(options.fields ?? {}),
+  })
+  const read = [...new Set([...graphFields, ...(options.graph_fields ?? [])])]
+  return defineSearchIndex({
+    name: options.name ?? 'product',
+    entity: 'product',
+    provider: options.provider ?? 'search-elasticsearch',
+    primary_key: 'id',
+    fields,
+    events: options.events ?? events,
+    seed: graphSeed({ fields: read, transform: transformProducts }),
+    consume: graphConsume({
+      fields: read,
+      transform: transformProducts,
+      resolve_ids: resolveProductIds,
+      is_delete: (event) => event.name === 'product.deleted',
+    }),
+  })
+}

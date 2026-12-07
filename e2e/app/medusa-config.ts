@@ -17,17 +17,31 @@ module.exports = defineConfig({
     },
   },
   admin: { disable: true },
-  plugins: [{ resolve: 'medusa-plugin-elasticsearch', options: {} }],
   modules: [
     {
-      resolve: 'medusa-plugin-elasticsearch/modules/elasticsearch',
+      resolve: '@medusajs/medusa/search',
       options: {
-        config: { node: process.env.ELASTIC_NODE || 'http://localhost:9200' },
-        settings: {
-          products: {
-            searchableAttributes: ['title^3', 'description', 'variant_sku', 'tags_value'],
+        providers: [
+          {
+            resolve: '@medusajs/medusa/search-postgres',
+            id: 'postgres',
+            options: { engine: 'native' },
           },
-        },
+          {
+            resolve: 'medusa-plugin-elasticsearch/providers/elasticsearch',
+            id: 'elasticsearch',
+            options: {
+              config: {
+                node: process.env.ELASTIC_NODE || 'http://localhost:9200',
+                // Optional, for checks against a secured cluster.
+                ...(process.env.ELASTIC_API_KEY
+                  ? { auth: { apiKey: process.env.ELASTIC_API_KEY } }
+                  : {}),
+              },
+            },
+          },
+        ],
+        default_provider: 'search-elasticsearch',
       },
     },
   ],
