@@ -12819,10 +12819,8 @@ __metadata:
     typescript: ^5.6.0
     typescript-eslint: ^8.74.0
   peerDependencies:
-    "@medusajs/admin-sdk": ^2.5.0
-    "@medusajs/cli": ^2.5.0
-    "@medusajs/framework": ^2.5.0
-    "@medusajs/medusa": ^2.5.0
+    "@medusajs/framework": ^2.23.0
+    "@medusajs/medusa": ^2.23.0
   dependenciesMeta:
     fsevents:
       built: false

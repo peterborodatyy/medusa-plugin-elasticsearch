@@ -7,7 +7,10 @@ import {
   linkSalesChannelsToApiKeyWorkflow,
   updateStoresWorkflow,
 } from '@medusajs/medusa/core-flows'
-import { ContainerRegistrationKeys, ProductStatus } from '@medusajs/framework/utils'
+import {
+  ContainerRegistrationKeys,
+  ProductStatus,
+} from '@medusajs/framework/utils'
 import type { ExecArgs } from '@medusajs/framework/types'
 
 export default async function seed({ container }: ExecArgs) {
@@ -52,7 +55,11 @@ export default async function seed({ container }: ExecArgs) {
   })
   if (!regions.length) {
     await createRegionsWorkflow(container).run({
-      input: { regions: [{ name: 'United States', currency_code: 'usd', countries: ['us'] }] },
+      input: {
+        regions: [
+          { name: 'United States', currency_code: 'usd', countries: ['us'] },
+        ],
+      },
     })
     created.push('US region')
   }
@@ -61,7 +68,9 @@ export default async function seed({ container }: ExecArgs) {
     entity: 'sales_channel',
     fields: ['id', 'name'],
   })
-  let defaultChannel = salesChannels.find((channel) => channel.name === 'Default Sales Channel')
+  let defaultChannel = salesChannels.find(
+    (channel) => channel.name === 'Default Sales Channel'
+  )
   if (!defaultChannel) {
     const { result } = await createSalesChannelsWorkflow(container).run({
       input: { salesChannelsData: [{ name: 'Default Sales Channel' }] },
@@ -71,7 +80,10 @@ export default async function seed({ container }: ExecArgs) {
   }
   if (store.default_sales_channel_id !== defaultChannel.id) {
     await updateStoresWorkflow(container).run({
-      input: { selector: { id: store.id }, update: { default_sales_channel_id: defaultChannel.id } },
+      input: {
+        selector: { id: store.id },
+        update: { default_sales_channel_id: defaultChannel.id },
+      },
     })
     created.push('set store default sales channel')
   }
@@ -81,11 +93,18 @@ export default async function seed({ container }: ExecArgs) {
     fields: ['id', 'title', 'type', 'revoked_at'],
   })
   let defaultKey = apiKeys.find(
-    (key) => key.title === 'E2E Default Key' && key.type === 'publishable' && !key.revoked_at,
+    (key) =>
+      key.title === 'E2E Default Key' &&
+      key.type === 'publishable' &&
+      !key.revoked_at
   )
   if (!defaultKey) {
     const { result } = await createApiKeysWorkflow(container).run({
-      input: { api_keys: [{ title: 'E2E Default Key', type: 'publishable', created_by: '' }] },
+      input: {
+        api_keys: [
+          { title: 'E2E Default Key', type: 'publishable', created_by: '' },
+        ],
+      },
     })
     defaultKey = result[0]
     created.push('E2E Default Key')
@@ -98,8 +117,12 @@ export default async function seed({ container }: ExecArgs) {
     entity: 'product_category',
     fields: ['id', 'name', 'is_active', 'is_internal'],
   })
-  const categoryIds = new Map(categories.map((category) => [category.name, category.id]))
-  const missingCategories = ['Apparel', 'Accessories'].filter((name) => !categoryIds.has(name))
+  const categoryIds = new Map(
+    categories.map((category) => [category.name, category.id])
+  )
+  const missingCategories = ['Apparel', 'Accessories'].filter(
+    (name) => !categoryIds.has(name)
+  )
   if (missingCategories.length) {
     const { result } = await createProductCategoriesWorkflow(container).run({
       input: {
@@ -118,7 +141,9 @@ export default async function seed({ container }: ExecArgs) {
     entity: 'product',
     fields: ['handle'],
   })
-  const existingHandles = new Set(existingProducts.map((product) => product.handle))
+  const existingHandles = new Set(
+    existingProducts.map((product) => product.handle)
+  )
   const catalog = [
     ['Classic Hoodie', 'classic-hoodie', 'Apparel'],
     ['Everyday Hoodie', 'everyday-hoodie', 'Apparel'],
@@ -155,5 +180,9 @@ export default async function seed({ container }: ExecArgs) {
     created.push(`${products.length} published products`)
   }
 
-  logger.info(created.length ? `E2E seed created: ${created.join(', ')}` : 'E2E seed already complete.')
+  logger.info(
+    created.length
+      ? `E2E seed created: ${created.join(', ')}`
+      : 'E2E seed already complete.'
+  )
 }

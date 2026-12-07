@@ -17,17 +17,21 @@ module.exports = defineConfig({
     },
   },
   admin: { disable: true },
-  plugins: [{ resolve: 'medusa-plugin-elasticsearch', options: {} }],
   modules: [
     {
-      resolve: 'medusa-plugin-elasticsearch/modules/elasticsearch',
+      resolve: '@medusajs/medusa/search',
       options: {
-        config: { node: process.env.ELASTIC_NODE || 'http://localhost:9200' },
-        settings: {
-          products: {
-            searchableAttributes: ['title^3', 'description', 'variant_sku', 'tags_value'],
+        providers: [
+          {
+            resolve: 'medusa-plugin-elasticsearch/providers/elasticsearch',
+            id: 'elasticsearch',
+            options: {
+              config: {
+                node: process.env.ELASTIC_NODE || 'http://localhost:9200',
+              },
+            },
           },
-        },
+        ],
       },
     },
   ],
