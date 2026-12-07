@@ -20,6 +20,7 @@ Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa
 ## Features
 
 - Ready-made product and category index definitions, kept in sync by Medusa's Search Module, with zero-downtime reindexing.
+- Optional per-currency price fields on products (min, max, original price, on sale) for price sorting, filters and facets.
 - Works next to Medusa's Postgres search provider; each index picks its provider.
 - Weighted free text search and typo tolerance.
 - `all`, `any`, and `last` match strategies.
@@ -125,28 +126,31 @@ These helpers define indexes named `product` and `product_category`:
 
 | Index | Fields |
 | --- | --- |
-| `product` | `id`, `title`, `subtitle`, `description`, `handle`, `status`, `thumbnail`, `created_at`, `updated_at`, `collection` (`id`, `title`, `handle`), `type` (`id`, `value`), `categories[]` (`id`, `name`, `handle`), `tags[]` (`id`, `value`), `variants[]` (`id`, `title`, `sku`, `barcode`), `options` (option values), `sales_channel_ids` |
+| `product` | `id`, `title`, `subtitle`, `description`, `handle`, `status`, `thumbnail`, `created_at`, `updated_at`, `collection` (`id`, `title`, `handle`), `type` (`id`, `value`), `categories[]` (`id`, `name`, `handle`), `tags[]` (`id`, `value`), `variants[]` (`id`, `title`, `sku`, `barcode`), `options` (option values), `sales_channel_ids`; optionally `min_price_<currency>`, `max_price_<currency>`, `original_price_<currency>`, and `on_sale_<currency>` |
 | `product_category` | `id`, `name`, `handle`, `description`, `is_active`, `is_internal`, `parent_category_id`, `rank`, `created_at` |
 
 Filterable: `id`, `handle`, `status`, `created_at`, `updated_at`, `collection.*`, `type.*`, `categories.*`, `tags.*`, `variants.id`/`sku`/`barcode`, `options`, `sales_channel_ids` on products; `id`, `handle`, `is_active`, `is_internal`, `parent_category_id` on categories. Facetable: `status`, `collection.title`, `type.value`, `categories.id`, `categories.name`, `tags.value`, `options`. Sortable: `title`, `created_at`, `updated_at` (products); `name`, `rank` (categories).
 
 The product index holds products of every status; Medusa filters storefront results (see below). The category index holds only active, non-internal categories, because Medusa does not scope category searches.
 
-Their options accept `name`, `provider`, `fields`, `graph_fields`, and `events`. Fields you pass are added to, or replace, the built-in ones; list the matching `query.graph` fields in `graph_fields` so they are read from the database:
+Their options accept `name`, `provider`, `fields`, `graph_fields`, and `events`. The product helper also accepts `currencies`; it defaults to no currencies and adds no price fields unless configured. Each currency adds four fields: `min_price_<currency>` and `max_price_<currency>` are filterable, sortable, retrievable floats with range and stats facets; `original_price_<currency>` is a retrievable float; and `on_sale_<currency>` is a filterable, facetable, retrievable boolean. These amounts are calculated by Medusa's Pricing Module for the currency without region or customer context. Adding a currency changes the product index schema, so run `db:migrate` again.
+
+Price list changes, and price lists starting or ending, do not emit events in Medusa. Schedule a reindex after changing a price list, for example with `{ "strategy": "in_place" }`.
+
+Fields you pass are added to, or replace, the built-in ones (including price fields); list the matching `query.graph` fields in `graph_fields` so they are read from the database:
 
 ```ts
 import { search } from '@medusajs/framework/utils'
 import { defineProductSearchIndex } from 'medusa-plugin-elasticsearch/indexes'
 
 export default defineProductSearchIndex({
+  currencies: ['usd', 'eur'],
   fields: {
     material: search.keyword().searchable().filterable().facetable(),
   },
   graph_fields: ['material'],
 })
 ```
-
-For documents built differently (prices, data from other modules), write your own index with Medusa's `defineSearchIndex` and set `provider: 'search-elasticsearch'`.
 
 For example, a product index can be exposed through `POST /store/search` after enabling the route middleware described below. Keep `status` and `sales_channel_ids` filterable on the product index so Medusa can scope storefront results to published products and the request's sales channels.
 

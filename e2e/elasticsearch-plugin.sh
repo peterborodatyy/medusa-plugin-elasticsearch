@@ -122,6 +122,24 @@ STATS=$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"fi
 check 'weight stats facet minimum' "$(jq -r '.results[0].facets.weight.min' <<<"$STATS")" 100
 check 'weight stats facet maximum' "$(jq -r '.results[0].facets.weight.max' <<<"$STATS")" 1200
 check 'weight stats facet count' "$(jq -r '.results[0].facets.weight.count' <<<"$STATS")" "$PUBLISHED"
+check 'every published product has an indexed USD minimum price' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"min_price_usd":{"$exists":true}},"pagination":{"take":100}}' | total)" "$PUBLISHED"
+PRICE_ORDERED=$(store_search "$PK" '{"entity":"product","pagination":{"take":100,"order":{"min_price_usd":"ASC"}}}' | jq -r '[.results[0].hits[].document.min_price_usd] == ([.results[0].hits[].document.min_price_usd] | sort)')
+check 'sort by minimum USD price ascending' "$PRICE_ORDERED" true
+# Seed weights 100..1200 produce base prices 10..120. The first product's
+# minimum is discounted from 10 to 5; prices from 10 (inclusive) to 70 contain
+# the other five products with bases 20 through 60.
+check 'USD price range selects five products' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"min_price_usd":{"$gte":10,"$lt":70}},"pagination":{"take":100}}' | total)" 5
+PRICE_STATS=$(store_search "$PK" '{"entity":"product","search_options":{"facets":[{"field":"min_price_usd","type":"stats"}]}}')
+check 'USD price stats minimum is the sale price' "$(jq -r '.results[0].facets.min_price_usd.min' <<<"$PRICE_STATS")" 5
+check 'USD price stats maximum is the highest base price' "$(jq -r '.results[0].facets.min_price_usd.max' <<<"$PRICE_STATS")" 120
+check 'non-sale product max USD price is ten above its minimum' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"handle":"everyday-hoodie"}}' | jq -r '.results[0].hits[0].document | .max_price_usd - .min_price_usd')" 10
+ON_SALE=$(store_search "$PK" '{"entity":"product","filters":{"on_sale_usd":true},"pagination":{"take":100}}')
+check 'on-sale USD filter returns one product' "$(jq -r '.results[0].metadata.count' <<<"$ON_SALE")" 1
+check 'sale product original USD price is its base price' \
+  "$(jq -r '.results[0].hits[0].document.original_price_usd' <<<"$ON_SALE")" 10
 TYPE_FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"facets":["type.value"]}}' | jq -r '[.results[0].facets["type.value"].values[].count] | add')
 check 'type value facet accounts for all products' "$TYPE_FACET" "$PUBLISHED"
 DISJ=$(store_search "$PK" '{"entity":"product","filters":{"weight":100},"pagination":{"take":100},"search_options":{"facets":[{"field":"weight","limit":20}],"disjunctive_facets":true}}')
@@ -194,9 +212,15 @@ VARIANT_ID=$(jq -r '._source.variants[0].id' <<<"$SYNC_DOC")
 OLD_SKU=$(jq -r '._source.variants[0].sku' <<<"$SYNC_DOC")
 admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d '{"sku":"E2E-SYNC-SKU-001"}' >/dev/null
 wait_for 'variant SKU update reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.variants[] | select(.id == \"$VARIANT_ID\") | .sku == \"E2E-SYNC-SKU-001\"' | sed 's/true/1/;s/false/0/'"
-check 'updated variant SKU is searchable' \
-  "$(store_search "$PK" '{"entity":"product","filters":{"q":"E2E-SYNC-SKU-001"}}' | total)" 1
+# _doc reads are realtime; search sees the write after the next refresh.
+wait_for 'updated variant SKU is searchable' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product\",\"filters\":{\"q\":\"E2E-SYNC-SKU-001\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
 admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d "{\"sku\":\"$OLD_SKU\"}" >/dev/null
+
+OLD_PRICE=$(admin "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID?fields=prices.amount,prices.currency_code" | jq -r '.variant.prices[] | select(.currency_code == "usd") | .amount')
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d '{"prices":[{"amount":1,"currency_code":"usd"}]}' >/dev/null
+wait_for 'variant price update reaches min_price_usd' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.min_price_usd == 1' | sed 's/true/1/;s/false/0/'"
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d "{\"prices\":[{\"amount\":$OLD_PRICE,\"currency_code\":\"usd\"}]}" >/dev/null
+wait_for 'restored variant price reaches min_price_usd' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.min_price_usd > 1' | sed 's/true/1/;s/false/0/'"
 
 TAG_ID=$(jq -r '._source.tags[0].id' <<<"$SYNC_DOC")
 OLD_TAG=$(jq -r '._source.tags[0].value' <<<"$SYNC_DOC")

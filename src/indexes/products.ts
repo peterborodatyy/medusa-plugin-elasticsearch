@@ -4,6 +4,14 @@ import {
   graphSeed,
   search,
 } from '@medusajs/framework/utils'
+import type { SearchTypes } from '@medusajs/framework/types'
+import {
+  loadPricing,
+  normalizeCurrencies,
+  priceFields,
+  toProductPricing,
+  type PricingByProduct,
+} from './pricing'
 
 const productFields = search.define({
   id: search.keyword().filterable(),
@@ -181,7 +189,19 @@ async function resolveProductIds(
     .filter(Boolean)
 }
 
-function transformProducts(rows: any[]) {
+async function transformProducts(
+  rows: any[],
+  context: SearchTypes.SearchIngestionContext,
+  currencies: string[]
+) {
+  const pricing: Map<string, PricingByProduct> = currencies.length
+    ? await loadPricing(
+        rows.map((row) => row?.id).filter(Boolean),
+        currencies,
+        context
+      )
+    : new Map<string, PricingByProduct>()
+
   return rows.map(({ sales_channels, ...row }) => ({
     ...row,
     options: (row.options ?? []).flatMap((option: any) =>
@@ -190,6 +210,7 @@ function transformProducts(rows: any[]) {
     sales_channel_ids: (sales_channels ?? [])
       .map((channel: any) => channel?.id)
       .filter(Boolean),
+    ...toProductPricing(currencies, pricing.get(row.id)),
   }))
 }
 
@@ -198,6 +219,8 @@ export type ProductSearchIndexOptions = {
   provider?: string
   fields?: Record<string, any>
   events?: string[]
+  /** Currency codes to include as calculated, per-currency product price fields. */
+  currencies?: string[]
   /** Extra `query.graph` fields to read, e.g. for fields added through `fields`. */
   graph_fields?: string[]
 }
@@ -205,11 +228,17 @@ export type ProductSearchIndexOptions = {
 export function defineProductSearchIndex(
   options: ProductSearchIndexOptions = {}
 ) {
+  const currencies = normalizeCurrencies(options.currencies ?? [])
   const fields = search.define({
     ...productFields.schema,
+    ...priceFields(currencies),
     ...(options.fields ?? {}),
   })
   const read = [...new Set([...graphFields, ...(options.graph_fields ?? [])])]
+  const transform = (
+    rows: any[],
+    context: SearchTypes.SearchIngestionContext
+  ) => transformProducts(rows, context, currencies)
   return defineSearchIndex({
     name: options.name ?? 'product',
     entity: 'product',
@@ -217,10 +246,10 @@ export function defineProductSearchIndex(
     primary_key: 'id',
     fields,
     events: options.events ?? events,
-    seed: graphSeed({ fields: read, transform: transformProducts }),
+    seed: graphSeed({ fields: read, transform }),
     consume: graphConsume({
       fields: read,
-      transform: transformProducts,
+      transform,
       resolve_ids: resolveProductIds,
       is_delete: (event) => event.name === 'product.deleted',
     }),
