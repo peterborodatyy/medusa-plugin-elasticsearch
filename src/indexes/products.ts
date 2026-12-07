@@ -17,7 +17,7 @@ const productFields = search.define({
   updated_at: search.date().filterable().sortable(),
   collection: search.object({
     id: search.keyword().filterable(),
-    title: search.text().searchable().facetable(),
+    title: search.text().searchable().filterable().facetable(),
     handle: search.keyword().filterable(),
   }),
   type: search.object({
@@ -27,7 +27,7 @@ const productFields = search.define({
   categories: search
     .object({
       id: search.keyword().filterable().facetable(),
-      name: search.text().searchable({ weight: 2 }).facetable(),
+      name: search.text().searchable({ weight: 2 }).filterable().facetable(),
       handle: search.keyword().filterable(),
     })
     .array(),

@@ -19,7 +19,8 @@ Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa
 
 ## Features
 
-- Product and product category indexes with event driven synchronization.
+- Ready-made product and category index definitions, kept in sync by Medusa's Search Module, with zero-downtime reindexing.
+- Works next to Medusa's Postgres search provider; each index picks its provider.
 - Weighted free text search and typo tolerance.
 - `all`, `any`, and `last` match strategies.
 - Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
@@ -126,6 +127,8 @@ These helpers define indexes named `product` and `product_category`:
 | --- | --- |
 | `product` | `id`, `title`, `subtitle`, `description`, `handle`, `status`, `thumbnail`, `created_at`, `updated_at`, `collection` (`id`, `title`, `handle`), `type` (`id`, `value`), `categories[]` (`id`, `name`, `handle`), `tags[]` (`id`, `value`), `variants[]` (`id`, `title`, `sku`, `barcode`), `options` (option values), `sales_channel_ids` |
 | `product_category` | `id`, `name`, `handle`, `description`, `is_active`, `is_internal`, `parent_category_id`, `rank`, `created_at` |
+
+Filterable: `id`, `handle`, `status`, `created_at`, `updated_at`, `collection.*`, `type.*`, `categories.*`, `tags.*`, `variants.id`/`sku`/`barcode`, `options`, `sales_channel_ids` on products; `id`, `handle`, `is_active`, `is_internal`, `parent_category_id` on categories. Facetable: `status`, `collection.title`, `type.value`, `categories.id`, `categories.name`, `tags.value`, `options`. Sortable: `title`, `created_at`, `updated_at` (products); `name`, `rank` (categories).
 
 The product index holds products of every status; Medusa filters storefront results (see below). The category index holds only active, non-internal categories, because Medusa does not scope category searches.
 
@@ -250,7 +253,7 @@ Steps:
 4. Run `npx medusa db:migrate`, then start Medusa. If your store already had a Medusa search index on Postgres (the Medusa starter ships `src/search/product.ts`), migrate moves it to Elasticsearch and the first start fills it.
 5. Delete the 1.x indexes, which 2.0 no longer uses: `curl -X DELETE "$ELASTIC_NODE/products,categories"` (or your custom 1.x index names).
 
-Replace the old `POST /store/products/search` and `POST /store/categories/search` routes with `POST /store/search`. Send `entity: "product"` or `entity: "product_category"`, and express text and field filters through `filters`, pagination through `pagination`, and facets/highlighting through `search_options`. Define indexes under `src/search/`, register the Search Module provider, and opt public indexes in with `configureStoreSearch`.
+In the storefront, replace the old `POST /store/products/search` and `POST /store/categories/search` calls with `POST /store/search`: send `entity: "product"` or `entity: "product_category"`, the text as `filters.q`, field filters in `filters`, paging and sorting in `pagination`, and facets and highlighting in `search_options` (see [Storefront search](#storefront-search)).
 
 ## Roadmap
 

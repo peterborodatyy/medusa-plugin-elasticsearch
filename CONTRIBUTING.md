@@ -16,17 +16,25 @@ corepack enable
 yarn install
 ```
 
-The provider source lives under `src/providers/`; reusable index definitions live under `src/indexes/`. The `e2e/app` directory is a minimal Medusa application used to exercise the published package layout and runtime API.
+## Layout
+
+- `src/providers/elasticsearch/`: the Search Module provider (`service.ts`) and its helpers in `utils/` (mappings, filter compiler, query builder, facets, results, errors).
+- `src/indexes/`: the `defineProductSearchIndex` and `defineCategorySearchIndex` helpers.
+- `src/admin/`: empty on purpose; `medusa plugin:build` needs the folder.
+- `e2e/`: a headless Medusa app and a check script that run against the packed package (see [the E2E guide](e2e/README.md)).
+
+The build (`medusa plugin:build`) writes to `.medusa/server/src`, which the package exports point to.
 
 ## Development checks
 
 ```bash
-yarn format
+yarn build
+yarn format:check   # or `yarn format` to fix
 yarn lint
-yarn test:integration
+ELASTIC_NODE=http://localhost:9200 yarn test:integration
 ```
 
-The package build uses `medusa plugin:build` to prepare `.medusa/server/src`, which is the target of the package exports. For a full runtime check, follow [the E2E fixture guide](e2e/README.md).
+The provider tests need a running Elasticsearch 9 (security off); they are skipped locally when it is unreachable and fail in CI. CI also runs the E2E fixture against Elasticsearch 9.0.0 and the latest 9.x.
 
 ## Pull requests
 

@@ -29,7 +29,7 @@ npx medusa start > /tmp/medusa-e2e.log 2>&1 &
 
 Use a fresh database and Elasticsearch instance. The checks create, reindex, and delete products and categories. If Elasticsearch is not on port 9200, set both `ELASTIC_NODE` (for Medusa) and `ES` (for the checks).
 
-The script also accepts `MEDUSA`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`. `DATABASE_URL` is used by Medusa and the checks.
+The script also accepts `MEDUSA`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`. `DATABASE_URL` is used by Medusa and the checks. For a cluster with security enabled, set `ELASTIC_API_KEY` (read by the fixture's `medusa-config.ts`) and put credentials in `ES` for the checks, e.g. `ES=http://elastic:password@localhost:9200`.
 
 The fixture opts `product`, `product_category`, and `product_collection` into `POST /store/search` through `configureStoreSearch`. Product and category indexes use Elasticsearch; the collection index uses native Postgres. The idempotent seed creates a default sales channel, publishable key, categories, two collections, two product types, tags, and twelve published products with weights, variants, and related entities.
 
@@ -45,6 +45,4 @@ Assumptions verified from the installed Medusa routes and validators: `/store/se
 - Visibility and lifecycle checks: separate sales-channel publishable key, published/draft product visibility, product update and deletion, category create/delete, variant SKU update, tag/type/collection updates, category rename, and temporary sales-channel removal from an indexed product.
 - Postgres collection live-sync checks: create/search/delete.
 
-Route and payload assumptions are described above. A product link created by `POST /admin/sales-channels/:id/products` does not itself produce an event followed by the product index; the test refreshes the product with an admin product update before asserting the `sales-channel.deleted` event. Link-only synchronization is not covered because the product index has no link event to consume.
-
-CI runs this fixture in the **E2E (Medusa)** job.
+CI runs this fixture in the **E2E (Medusa, Elasticsearch …)** jobs, once per Elasticsearch version in the matrix.

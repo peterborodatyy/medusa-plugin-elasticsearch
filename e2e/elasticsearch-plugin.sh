@@ -89,6 +89,9 @@ check '$prefix filter works' \
   "$(store_search "$PK" '{"entity":"product","filters":{"handle":{"$prefix":"classic-"}}}' | total)" 1
 FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":100},"search_options":{"facets":["categories.name"]}}' | jq -r '[.results[0].facets["categories.name"].values[].count] | add')
 [ "${FACET:-0}" -gt 0 ] 2>/dev/null && ok "category facet returns counts" || ko "category facet returns counts (got '$FACET')"
+APPAREL_FACET=$(store_search "$PK" '{"entity":"product","pagination":{"take":0},"search_options":{"facets":["categories.name"]}}' | jq -r '.results[0].facets["categories.name"].values[] | select(.value == "Apparel") | .count')
+check "filter by a category facet value matches its count" \
+  "$(store_search "$PK" '{"entity":"product","filters":{"categories.name":"Apparel"}}' | total)" "$APPAREL_FACET"
 SORTED=$(store_search "$PK" '{"entity":"product","pagination":{"take":100,"order":{"title":"ASC"}}}' | jq -r '[.results[0].hits[].document.title] == ([.results[0].hits[].document.title] | sort)')
 check "sort by title ascending" "$SORTED" true
 HIGHLIGHT=$(store_search "$PK" '{"entity":"product","filters":{"q":"hoodie"},"search_options":{"highlight":{"fields":["title"]}}}' | jq -r '[.results[0].hits[].highlights.title[]?] | any(test("<em>.*</em>"))')
