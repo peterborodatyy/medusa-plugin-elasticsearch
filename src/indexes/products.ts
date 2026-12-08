@@ -83,6 +83,18 @@ const events = [
   'sales-channel.deleted',
 ]
 
+// Price list changes alter calculated prices, so they are followed only when
+// the index has price fields (`currencies` is set). A price list starting or
+// ending emits no event; schedule a reindex for that.
+const priceListEvents = [
+  'price-list.created',
+  'price-list.updated',
+  'price-list.deleted',
+  'price-list.prices_added',
+  'price-list.prices_updated',
+  'price-list.prices_removed',
+]
+
 const graphFields = [
   'id',
   'title',
@@ -123,14 +135,63 @@ type ProductGraphRow = Record<string, unknown> & {
     | null
   sales_channels?: ({ id?: string | null } | null)[] | null
 }
+type PriceRow = { price_set_id?: string | null } | null
+type VariantPriceSetRow = {
+  variant?: { product_id?: string | null } | null
+} | null
 type SearchEvent = Parameters<
   NonNullable<SearchTypes.SearchIndexDefinition['consume']>
 >[0]
 
-async function resolveProductIds(
+const isString = (value: unknown): value is string => typeof value === 'string'
+
+/**
+ * Map price list events to products: price sets → variants (through the
+ * `product_variant_price_set` link) → products. `prices_*` events carry the
+ * affected `price_set_ids`; for the others, read the list's prices first
+ * (including soft-deleted ones once the list is deleted).
+ */
+async function resolvePriceListProductIds(
   event: SearchEvent,
+  rows: Record<string, unknown>[],
   { container }: SearchTypes.SearchIngestionContext
 ): Promise<string[]> {
+  let priceSetIds = rows.flatMap((row) =>
+    Array.isArray(row.price_set_ids) ? row.price_set_ids.filter(isString) : []
+  )
+  if (!event.name.startsWith('price-list.prices_')) {
+    const listIds = rows.map((row) => row.id).filter(isString)
+    if (!listIds.length) return []
+    const { data = [] } = await container.query.graph({
+      entity: 'price',
+      fields: ['price_set_id'],
+      filters: { price_list_id: listIds },
+      withDeleted: event.name === 'price-list.deleted',
+    })
+    priceSetIds = (data as PriceRow[])
+      .map((price) => price?.price_set_id)
+      .filter(isString)
+  }
+  if (!priceSetIds.length) return []
+  const { data = [] } = await container.query.graph({
+    entity: 'product_variant_price_set',
+    fields: ['variant.product_id'],
+    filters: { price_set_id: [...new Set(priceSetIds)] },
+  })
+  return [
+    ...new Set(
+      (data as VariantPriceSetRow[])
+        .map((link) => link?.variant?.product_id)
+        .filter(isString)
+    ),
+  ]
+}
+
+export async function resolveProductIds(
+  event: SearchEvent,
+  context: SearchTypes.SearchIngestionContext
+): Promise<string[]> {
+  const { container } = context
   const rows = (Array.isArray(event.data) ? event.data : [event.data]).filter(
     (row): row is Record<string, unknown> =>
       typeof row === 'object' && row !== null
@@ -139,6 +200,9 @@ async function resolveProductIds(
     .map((row) => row.id)
     .filter((id): id is string => typeof id === 'string')
   if (event.name.startsWith('product.')) return ids
+  if (event.name.startsWith('price-list.')) {
+    return resolvePriceListProductIds(event, rows, context)
+  }
   if (event.name === 'sales-channel.deleted') {
     // The channel's product links are gone by now; the index still has them.
     if (!ids.length) return []
@@ -276,7 +340,9 @@ export function defineProductSearchIndex(
     provider: options.provider ?? 'search-elasticsearch',
     primary_key: 'id',
     fields,
-    events: options.events ?? events,
+    events:
+      options.events ??
+      (currencies.length ? [...events, ...priceListEvents] : events),
     seed: graphSeed<typeof fields, ProductGraphRow>({
       fields: read,
       transform,
