@@ -223,6 +223,34 @@ wait_for 'variant price update reaches min_price_usd' 1 bash -c "curl -s \"$ES/\
 admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d "{\"prices\":[{\"amount\":$OLD_PRICE,\"currency_code\":\"usd\"}]}" >/dev/null
 wait_for 'restored variant price reaches min_price_usd' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.min_price_usd > 1' | sed 's/true/1/;s/false/0/'"
 
+# Price list events, on a product the seed's own sale price list doesn't cover.
+PL_DOC=$(curl -s "$ES/$(product_index)/_doc/$(store_search "$PK" '{"entity":"product","filters":{"handle":"everyday-hoodie"}}' | jq -r '.results[0].hits[0].id')")
+PL_PRODUCT=$(jq -r '._source.id' <<<"$PL_DOC")
+PL_VARIANT=$(jq -r '._source.variants[0].id' <<<"$PL_DOC")
+BASE_MIN=$(jq -r '._source.min_price_usd' <<<"$PL_DOC")
+pl_min() { curl -s "$ES/$(product_index)/_doc/$PL_PRODUCT" | jq -r '._source.min_price_usd'; }
+pl_on_sale() { curl -s "$ES/$(product_index)/_doc/$PL_PRODUCT" | jq -r '._source.on_sale_usd'; }
+export PL_PRODUCT
+export -f pl_min pl_on_sale
+check 'price list product starts off sale' "$(jq -r '._source.on_sale_usd' <<<"$PL_DOC")" false
+PL_ID=$(admin -X POST "$MEDUSA/admin/price-lists" -d "{\"title\":\"E2E Sync Sale\",\"description\":\"e2e\",\"type\":\"sale\",\"status\":\"active\",\"prices\":[{\"variant_id\":\"$PL_VARIANT\",\"amount\":2,\"currency_code\":\"usd\"}]}" | jq -r '.price_list.id // empty')
+wait_for 'price-list.created reaches min_price_usd' 2 pl_min
+check 'price-list.created sets on_sale_usd' "$(pl_on_sale)" true
+PRICE_ID=$(admin "$MEDUSA/admin/price-lists/$PL_ID?fields=prices.id" | jq -r '.price_list.prices[0].id // empty')
+admin -X POST "$MEDUSA/admin/price-lists/$PL_ID/prices/batch" -d "{\"update\":[{\"id\":\"$PRICE_ID\",\"variant_id\":\"$PL_VARIANT\",\"amount\":3,\"currency_code\":\"usd\"}]}" >/dev/null
+wait_for 'price-list.prices_updated reaches min_price_usd' 3 pl_min
+admin -X POST "$MEDUSA/admin/price-lists/$PL_ID" -d '{"status":"draft"}' >/dev/null
+wait_for 'price-list.updated (draft) restores base min_price_usd' "$BASE_MIN" pl_min
+admin -X POST "$MEDUSA/admin/price-lists/$PL_ID" -d '{"status":"active"}' >/dev/null
+wait_for 'price-list.updated (active) restores sale min_price_usd' 3 pl_min
+admin -X POST "$MEDUSA/admin/price-lists/$PL_ID/prices/batch" -d "{\"delete\":[\"$PRICE_ID\"]}" >/dev/null
+wait_for 'price-list.prices_removed restores base min_price_usd' "$BASE_MIN" pl_min
+admin -X POST "$MEDUSA/admin/price-lists/$PL_ID/prices/batch" -d "{\"create\":[{\"variant_id\":\"$PL_VARIANT\",\"amount\":4,\"currency_code\":\"usd\"}]}" >/dev/null
+wait_for 'price-list.prices_added reaches min_price_usd' 4 pl_min
+admin -X DELETE "$MEDUSA/admin/price-lists/$PL_ID" >/dev/null && PL_ID=""
+wait_for 'price-list.deleted restores base min_price_usd' "$BASE_MIN" pl_min
+check 'price-list.deleted clears on_sale_usd' "$(pl_on_sale)" false
+
 TAG_ID=$(jq -r '._source.tags[0].id' <<<"$SYNC_DOC")
 OLD_TAG=$(jq -r '._source.tags[0].value' <<<"$SYNC_DOC")
 admin -X POST "$MEDUSA/admin/product-tags/$TAG_ID" -d '{"value":"E2E Updated Tag"}' >/dev/null
@@ -271,6 +299,7 @@ admin -X DELETE "$MEDUSA/admin/api-keys/$KEY_B_ID" >/dev/null
 admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_B" >/dev/null
 [ -z "${SC_SYNC_ID:-}" ] || admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
 [ -z "${LIVE_COLLECTION_ID:-}" ] || admin -X DELETE "$MEDUSA/admin/collections/$LIVE_COLLECTION_ID" >/dev/null
+[ -z "${PL_ID:-}" ] || admin -X DELETE "$MEDUSA/admin/price-lists/$PL_ID" >/dev/null
 
 echo
 echo "passed: $pass  failed: $fail"
