@@ -5,6 +5,7 @@ import {
   createProductsWorkflow,
   createProductTagsWorkflow,
   createProductTypesWorkflow,
+  createPriceListsWorkflow,
   createRegionsWorkflow,
   createSalesChannelsWorkflow,
   linkSalesChannelsToApiKeyWorkflow,
@@ -16,7 +17,10 @@ import {
   ContainerRegistrationKeys,
   ProductStatus,
 } from '@medusajs/framework/utils'
-import type { ExecArgs } from '@medusajs/framework/types'
+import type {
+  CreatePriceListWorkflowInputDTO,
+  ExecArgs,
+} from '@medusajs/framework/types'
 
 export default async function seed({ container }: ExecArgs) {
   const logger = container.resolve(ContainerRegistrationKeys.LOGGER)
@@ -194,7 +198,7 @@ export default async function seed({ container }: ExecArgs) {
 
   const { data: existingProducts } = await query.graph({
     entity: 'product',
-    fields: ['id', 'handle', 'variants.id', 'variants.sku'],
+    fields: ['id', 'handle', 'variants.id', 'variants.title', 'variants.sku'],
   })
   const existingHandles = new Set(
     existingProducts.map((product) => product.handle)
@@ -327,7 +331,12 @@ export default async function seed({ container }: ExecArgs) {
         title: size,
         sku: `E2E-${handle.toUpperCase()}-${size.toUpperCase()}`,
         options: { Size: size },
-        prices: [{ amount: 25, currency_code: 'usd' }],
+        prices: [
+          {
+            amount: weight / 10 + (size === 'M' ? 10 : 0),
+            currency_code: 'usd',
+          },
+        ],
       })),
     }))
   if (products.length) {
@@ -364,16 +373,65 @@ export default async function seed({ container }: ExecArgs) {
     for (const product of existingProducts) {
       const row = catalogByHandle.get(product.handle)
       if (!row) continue
-      for (const [index, variant] of (product.variants ?? []).entries()) {
-        const size = index === 0 ? 'S' : 'M'
+      for (const variant of product.variants ?? []) {
+        const size = variant.title === 'M' ? 'M' : 'S'
         await updateProductVariantsWorkflow(container).run({
           input: {
             selector: { id: variant.id },
-            update: { sku: `E2E-${product.handle.toUpperCase()}-${size}` },
+            update: {
+              sku: `E2E-${product.handle.toUpperCase()}-${size}`,
+              prices: [
+                {
+                  amount: row.weight / 10 + (size === 'M' ? 10 : 0),
+                  currency_code: 'usd',
+                },
+              ],
+            },
           },
         })
       }
     }
+  }
+
+  const { data: priceLists } = await query.graph({
+    entity: 'price_list',
+    fields: ['id', 'title'],
+    filters: { title: 'E2E Sale' },
+  })
+  if (!priceLists.length) {
+    const firstCatalogRow = catalog[0]
+    const { data: firstProducts } = await query.graph({
+      entity: 'product',
+      fields: ['id', 'variants.id', 'variants.title'],
+      filters: { handle: firstCatalogRow[1] },
+    })
+    const smallVariant = firstProducts[0]?.variants?.find(
+      (variant: { title?: string }) => variant.title === 'S'
+    )
+    if (!smallVariant) {
+      throw new Error(
+        'Could not find the S variant for the first E2E catalog product.'
+      )
+    }
+    const salePriceList: CreatePriceListWorkflowInputDTO & { type: 'sale' } = {
+      title: 'E2E Sale',
+      description: 'Sale price for the first E2E catalog product.',
+      type: 'sale',
+      status: 'active',
+      prices: [
+        {
+          variant_id: smallVariant.id,
+          currency_code: 'usd',
+          amount: firstCatalogRow[6] / 20,
+        },
+      ],
+    }
+    await createPriceListsWorkflow(container).run({
+      input: {
+        price_lists_data: [salePriceList],
+      },
+    })
+    created.push('E2E Sale price list')
   }
 
   logger.info(
