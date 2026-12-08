@@ -1,0 +1,130 @@
+name: E2E
+
+# Runs e2e/elasticsearch-plugin.sh against a real Medusa app (the e2e/app
+# fixture) with the packed plugin tarball installed. Called by tests.yml for
+# the pinned Medusa version and by medusa-preview.yml for upcoming releases.
+on:
+  workflow_call:
+    inputs:
+      elasticsearch:
+        description: Elasticsearch image tag
+        type: string
+        required: true
+      medusa:
+        description: >-
+          npm dist-tag or version for the @medusajs/* packages of the fixture
+          (for example preview). Empty keeps the version pinned in
+          e2e/app/package.json.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: E2E
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: medusa_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:${{ inputs.elasticsearch }}
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -f http://localhost:9200/_cluster/health || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 30s
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/medusa_e2e
+      ELASTIC_NODE: http://localhost:9200
+      ES: http://localhost:9200
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Enable Corepack
+        run: corepack enable yarn
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      # Install the packed tarball, so the test covers exactly what npm users get
+      - name: Build and pack plugin
+        run: |
+          yarn build
+          npm pack --pack-destination e2e
+
+      # Prerelease versions (2.24.0-preview-...) do not satisfy the plugin's
+      # ^2.23.0 peer range, hence --legacy-peer-deps for non-pinned runs.
+      - name: Use Medusa ${{ inputs.medusa }}
+        if: inputs.medusa != ''
+        working-directory: e2e/app
+        env:
+          MEDUSA_TAG: ${{ inputs.medusa }}
+        run: |
+          version=$(npm view "@medusajs/medusa@$MEDUSA_TAG" version)
+          echo "Medusa $MEDUSA_TAG = $version"
+          echo "::notice title=Medusa version::$MEDUSA_TAG = $version"
+          for pkg in admin-sdk cli framework medusa; do
+            npm pkg set "dependencies.@medusajs/$pkg=$version"
+          done
+          echo "NPM_CONFIG_LEGACY_PEER_DEPS=true" >> "$GITHUB_ENV"
+
+      - name: Install Medusa app with the plugin
+        working-directory: e2e/app
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund ../medusa-plugin-elasticsearch-*.tgz
+          # Informational: npm ls exits non-zero on the unmet prerelease peer range
+          npm ls @medusajs/medusa medusa-plugin-elasticsearch || true
+
+      - name: Migrate, seed and create admin user
+        working-directory: e2e/app
+        run: |
+          npx medusa db:migrate
+          npm run seed
+          npx medusa user -e admin@e2e.local -p supersecret
+
+      - name: Start Medusa
+        working-directory: e2e/app
+        run: |
+          nohup npx medusa start > server.log 2>&1 &
+          for i in $(seq 1 90); do
+            curl -sf http://localhost:9000/health > /dev/null && exit 0
+            sleep 2
+          done
+          echo "Medusa did not become healthy"
+          cat server.log
+          exit 1
+
+      - name: Run E2E checks
+        run: ./e2e/elasticsearch-plugin.sh
+
+      - name: Medusa server log
+        if: failure()
+        run: cat e2e/app/server.log

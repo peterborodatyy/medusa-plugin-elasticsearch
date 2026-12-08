@@ -8,11 +8,16 @@ import {
 const plan = buildFieldPlan({
   status: { type: 'keyword', facetable: true },
   price: { type: 'float', facetable: true },
-} as any)
+} as Record<string, SearchTypes.SearchFieldDefinition>)
 describe('Elasticsearch facets', () => {
   it('builds aggregations and maps value buckets', () => {
     const facets = normalizeFacets(['status'], plan)
-    expect(buildFacetAggregations(facets).facet_0.terms.field).toBe('status')
+    const aggregation = buildFacetAggregations(facets).facet_0
+    expect(
+      aggregation && 'terms' in aggregation
+        ? aggregation.terms?.field
+        : undefined
+    ).toBe('status')
     expect(
       mapFacetResults(facets, {
         facet_0: {
@@ -29,3 +34,4 @@ describe('Elasticsearch facets', () => {
     })
   })
 })
+import type { SearchTypes } from '@medusajs/framework/types'

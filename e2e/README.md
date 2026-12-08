@@ -35,7 +35,7 @@ The fixture opts `product`, `product_category`, and `product_collection` into `P
 
 The checks cover index registration and reindexing; admin provider listing; Store Search access control, provider routing and batch queries; filter operators, facets, sorting, distinct, typo tolerance, SKU search, and pagination; product/category/related-entity event synchronization; sales-channel scoping and deletion; and collection-index create/delete synchronization. Asynchronous indexing assertions poll with `wait_for`.
 
-Assumptions verified from the installed Medusa routes and validators: `/store/search` accepts `{ "queries": [...] }`; sales-channel product links use `POST /admin/sales-channels/:id/products` with `{ "add": [product_id] }`; product collection mutations use `/admin/collections/:id`; and product variant updates use `/admin/products/:id/variants/:variant_id`. The sales-channel link route itself is not among the events followed by the product index, so the script issues a product update after linking to refresh the indexed channel IDs, then tests the followed `sales-channel.deleted` event. All related-entity update checks restore the seeded values after observing synchronization.
+Assumptions verified from the installed Medusa routes and validators: `/store/search` accepts `{ "queries": [...] }`; sales-channel product links use `POST /admin/sales-channels/:id/products` with `{ "add": [product_id] }`; product collection mutations use `/admin/collections/:id`; and product variant updates use `/admin/products/:id/variants/:variant_id`. The sales-channel link route emits `product.updated` for the linked products, so the script checks that the link reaches the index on its own, then tests the followed `sales-channel.deleted` event. All related-entity update checks restore the seeded values after observing synchronization.
 
 ### Check summary
 
@@ -45,4 +45,6 @@ Assumptions verified from the installed Medusa routes and validators: `/store/se
 - Visibility and lifecycle checks: separate sales-channel publishable key, published/draft product visibility, product update and deletion, category create/delete, variant SKU update, tag/type/collection updates, category rename, and temporary sales-channel removal from an indexed product.
 - Postgres collection live-sync checks: create/search/delete.
 
-CI runs this fixture in the **E2E (Medusa, Elasticsearch …)** jobs, once per Elasticsearch version in the matrix.
+CI runs this fixture through the reusable `.github/workflows/e2e.yml`: on every pull request in the **E2E (Medusa, Elasticsearch …)** jobs, once per Elasticsearch version in the matrix, and twice a week against Medusa's upcoming release in **Medusa preview** (`.github/workflows/medusa-preview.yml`). The preview run sets the fixture's `@medusajs/*` packages to the `preview` dist-tag and installs with `--legacy-peer-deps`, because prerelease versions don't satisfy the plugin's `^2.23.0` peer range. Start it by hand from the Actions tab with any dist-tag or version (`snapshot`, `latest`, `2.24.0`, ...).
+
+To try a Medusa prerelease locally, run `npm pkg set "dependencies.@medusajs/<pkg>=<version>"` for `admin-sdk`, `cli`, `framework`, and `medusa` in `e2e/app`, then use `npm install --legacy-peer-deps` in the steps above.

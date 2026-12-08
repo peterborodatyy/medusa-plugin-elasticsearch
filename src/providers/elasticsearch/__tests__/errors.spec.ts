@@ -1,9 +1,45 @@
+import { errors } from '@elastic/elasticsearch'
+import { MedusaError } from '@medusajs/framework/utils'
 import { wrapElasticsearchError } from '../utils/errors'
 
+function responseError(statusCode: number, reason: string) {
+  return new errors.ResponseError({
+    body: { error: { reason } },
+    statusCode,
+    headers: {},
+    warnings: null,
+    meta: {} as errors.ResponseError['meta']['meta'],
+  })
+}
+
 it('preserves 429 as a retryable status', () => {
-  try {
+  expect(() =>
     wrapElasticsearchError({ statusCode: 429, message: 'slow down' })
-  } catch (error: any) {
-    expect(error.status).toBe(429)
-  }
+  ).toThrow(expect.objectContaining({ status: 429 }))
+})
+
+it('turns an Elasticsearch 429 response into a retryable error', () => {
+  expect(() =>
+    wrapElasticsearchError(responseError(429, 'too many requests'))
+  ).toThrow(expect.objectContaining({ status: 429 }))
+})
+
+it('maps an Elasticsearch 404 response to NOT_FOUND with its reason', () => {
+  expect(() =>
+    wrapElasticsearchError(responseError(404, 'no such index'))
+  ).toThrow(
+    expect.objectContaining({
+      type: MedusaError.Types.NOT_FOUND,
+      message: 'no such index',
+    })
+  )
+})
+
+it('keeps the message of a plain error', () => {
+  expect(() => wrapElasticsearchError(new Error('connection refused'))).toThrow(
+    expect.objectContaining({
+      type: MedusaError.Types.UNEXPECTED_STATE,
+      message: 'connection refused',
+    })
+  )
 })

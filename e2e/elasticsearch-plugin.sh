@@ -194,8 +194,9 @@ check "draft is hidden from store search" \
 
 admin -X POST "$MEDUSA/admin/products/$PRODUCT_ID" -d '{"title":"E2E Yakicorn","material":"e2e-unobtainium"}' >/dev/null
 wait_for "product update is reindexed" 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$PRODUCT_ID\" | jq -r '._source.title == \"E2E Yakicorn\"' | sed 's/true/1/;s/false/0/'"
-check "extra graph field is indexed and filterable" \
-  "$(store_search "$PK_B" '{"entity":"product","filters":{"material":"e2e-unobtainium"}}' | total)" 1
+# GET _doc is realtime but search only sees the update after the next refresh, so poll.
+material_hits() { store_search "$PK_B" '{"entity":"product","filters":{"material":"e2e-unobtainium"}}' | total; }
+wait_for "extra graph field is indexed and filterable" 1 material_hits
 admin -X DELETE "$MEDUSA/admin/products/$PRODUCT_ID" >/dev/null
 wait_for "deleted product is removed from Elasticsearch" 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$PRODUCT_ID\" | jq -r 'if .found then 1 else 0 end'"
 
@@ -246,14 +247,13 @@ admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d '{"name":"E2E A
 wait_for 'category rename reaches product document' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.categories[] | select(.id == \"$CAT_SYNC_ID\") | .name == \"E2E Apparel Renamed\"' | sed 's/true/1/;s/false/0/'"
 admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d "{\"name\":\"$OLD_CAT_NAME\"}" >/dev/null
 
-# The sales-channel products link route is POST /admin/sales-channels/:id/products.
-# It links the relation but emits no event from products.ts; update the product
-# once to index the link, then verify the followed sales-channel.deleted event.
+# POST /admin/sales-channels/:id/products emits product.updated for the linked
+# products, so the link reaches the index on its own; then verify the followed
+# sales-channel.deleted event.
 SC_SYNC=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Sync Channel"}')
 SC_SYNC_ID=$(jq -r '.sales_channel.id' <<<"$SC_SYNC")
 admin -X POST "$MEDUSA/admin/sales-channels/$SC_SYNC_ID/products" -d "{\"add\":[\"$SYNC_ID\"]}" >/dev/null
-admin -X POST "$MEDUSA/admin/products/$SYNC_ID" -d '{"title":"Classic Hoodie"}' >/dev/null
-wait_for 'product update indexes temporary sales channel link' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+wait_for 'sales channel link indexes the channel' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
 admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
 wait_for 'sales channel deletion removes channel from product document' 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
 

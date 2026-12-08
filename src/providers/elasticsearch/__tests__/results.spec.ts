@@ -1,3 +1,5 @@
+import type { SearchTypes } from '@medusajs/framework/types'
+import type { estypes } from '@elastic/elasticsearch'
 import { mapSearchResult } from '../utils/results'
 
 it('maps Elasticsearch hits and metadata', () => {
@@ -8,12 +10,12 @@ it('maps Elasticsearch hits and metadata', () => {
         total: { value: 2 },
         hits: [{ _id: 'p1', _source: { id: 'p1' }, _score: 1.4 }],
       },
-    },
+    } as unknown as estypes.SearchResponse<Record<string, unknown>>,
     {
       q: 'shoe',
       pagination: {},
       search_options: { include_score: true },
-    } as any,
+    } as SearchTypes.ProviderSearchQuery,
     [],
     'exact'
   )
