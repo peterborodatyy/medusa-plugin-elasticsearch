@@ -111,14 +111,33 @@ const graphFields = [
   'sales_channels.id',
 ]
 
+type RelatedProductRow = {
+  product_id?: string | null
+  option?: { product_id?: string | null } | null
+  products?: ({ id?: string | null } | null)[] | null
+}
+type ProductGraphRow = Record<string, unknown> & {
+  id: string
+  options?:
+    | ({ values?: ({ value?: string | null } | null)[] | null } | null)[]
+    | null
+  sales_channels?: ({ id?: string | null } | null)[] | null
+}
+type SearchEvent = Parameters<
+  NonNullable<SearchTypes.SearchIndexDefinition['consume']>
+>[0]
+
 async function resolveProductIds(
-  event: any,
-  { container }: any
+  event: SearchEvent,
+  { container }: SearchTypes.SearchIngestionContext
 ): Promise<string[]> {
   const rows = (Array.isArray(event.data) ? event.data : [event.data]).filter(
-    Boolean
+    (row): row is Record<string, unknown> =>
+      typeof row === 'object' && row !== null
   )
-  const ids = rows.map((row: any) => row.id).filter(Boolean)
+  const ids = rows
+    .map((row) => row.id)
+    .filter((id): id is string => typeof id === 'string')
   if (event.name.startsWith('product.')) return ids
   if (event.name === 'sales-channel.deleted') {
     // The channel's product links are gone by now; the index still has them.
@@ -131,13 +150,21 @@ async function resolveProductIds(
         filters: { sales_channel_ids: ids },
         pagination: { skip, take: 200 },
       })
-      found.push(...result.hits.map((hit: any) => hit.id))
+      found.push(
+        ...result.hits
+          .map((hit) => hit.id)
+          .filter((id): id is string => typeof id === 'string')
+      )
       if (result.hits.length < 200) return found
     }
   }
   const related: Record<
     string,
-    { entity: string; fields: string[]; pick: (row: any) => any[] }
+    {
+      entity: string
+      fields: string[]
+      pick: (row: RelatedProductRow) => (string | null | undefined)[]
+    }
   > = {
     'product-variant': {
       entity: 'product_variant',
@@ -157,22 +184,22 @@ async function resolveProductIds(
     'product-category': {
       entity: 'product_category',
       fields: ['products.id'],
-      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+      pick: (row) => (row.products ?? []).map((p) => p?.id),
     },
     'product-collection': {
       entity: 'product_collection',
       fields: ['products.id'],
-      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+      pick: (row) => (row.products ?? []).map((p) => p?.id),
     },
     'product-tag': {
       entity: 'product_tag',
       fields: ['products.id'],
-      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+      pick: (row) => (row.products ?? []).map((p) => p?.id),
     },
     'product-type': {
       entity: 'product_type',
       fields: ['products.id'],
-      pick: (row) => (row.products ?? []).map((p: any) => p?.id),
+      pick: (row) => (row.products ?? []).map((p) => p?.id),
     },
   }
   const mapping = related[event.name.split('.')[0]]
@@ -183,20 +210,22 @@ async function resolveProductIds(
     filters: { id: ids },
     withDeleted: event.name.endsWith('.deleted'),
   })
-  return data
+  return (data as RelatedProductRow[])
     .filter(Boolean)
-    .flatMap((row: any) => mapping.pick(row))
-    .filter(Boolean)
+    .flatMap((row) => mapping.pick(row))
+    .filter((id): id is string => typeof id === 'string')
 }
 
 async function transformProducts(
-  rows: any[],
+  rows: ProductGraphRow[],
   context: SearchTypes.SearchIngestionContext,
   currencies: string[]
 ) {
   const pricing: Map<string, PricingByProduct> = currencies.length
     ? await loadPricing(
-        rows.map((row) => row?.id).filter(Boolean),
+        rows
+          .map((row) => row.id)
+          .filter((id): id is string => typeof id === 'string'),
         currencies,
         context
       )
@@ -204,20 +233,22 @@ async function transformProducts(
 
   return rows.map(({ sales_channels, ...row }) => ({
     ...row,
-    options: (row.options ?? []).flatMap((option: any) =>
-      (option?.values ?? []).map((value: any) => value?.value).filter(Boolean)
+    options: (row.options ?? []).flatMap((option) =>
+      (option?.values ?? [])
+        .map((value) => value?.value)
+        .filter((value): value is string => typeof value === 'string')
     ),
     sales_channel_ids: (sales_channels ?? [])
-      .map((channel: any) => channel?.id)
-      .filter(Boolean),
-    ...toProductPricing(currencies, pricing.get(row.id)),
+      .map((channel) => channel?.id)
+      .filter((id): id is string => typeof id === 'string'),
+    ...toProductPricing(currencies, row.id ? pricing.get(row.id) : undefined),
   }))
 }
 
 export type ProductSearchIndexOptions = {
   name?: string
   provider?: string
-  fields?: Record<string, any>
+  fields?: SearchTypes.SearchSchema
   events?: string[]
   /** Currency codes to include as calculated, per-currency product price fields. */
   currencies?: string[]
@@ -236,7 +267,7 @@ export function defineProductSearchIndex(
   })
   const read = [...new Set([...graphFields, ...(options.graph_fields ?? [])])]
   const transform = (
-    rows: any[],
+    rows: ProductGraphRow[],
     context: SearchTypes.SearchIngestionContext
   ) => transformProducts(rows, context, currencies)
   return defineSearchIndex({
@@ -246,8 +277,11 @@ export function defineProductSearchIndex(
     primary_key: 'id',
     fields,
     events: options.events ?? events,
-    seed: graphSeed({ fields: read, transform }),
-    consume: graphConsume({
+    seed: graphSeed<typeof fields, ProductGraphRow>({
+      fields: read,
+      transform,
+    }),
+    consume: graphConsume<typeof fields, ProductGraphRow>({
       fields: read,
       transform,
       resolve_ids: resolveProductIds,

@@ -1,5 +1,6 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
+import type { estypes } from '@elastic/elasticsearch'
 
 export type PlannedField = {
   path: string
@@ -41,7 +42,7 @@ export function buildFieldPlan(
 
 function mappingFor(
   field: SearchTypes.SearchFieldDefinition
-): Record<string, any> {
+): estypes.MappingProperty {
   const children =
     field.type === 'object'
       ? Object.fromEntries(
@@ -51,7 +52,7 @@ function mappingFor(
           ])
         )
       : undefined
-  let base: Record<string, any>
+  let base: estypes.MappingProperty
   switch (field.type) {
     case 'keyword':
       base = { type: 'keyword' }
@@ -109,12 +110,12 @@ function mappingFor(
 
 export function buildMappings(
   index: SearchTypes.ResolvedSearchIndexDefinition
-): Record<string, any> {
+): estypes.MappingTypeMapping {
   return {
     dynamic: false,
     _meta: {
       medusa_search: true,
-      definition_hash: (index as any).definition_hash,
+      definition_hash: index.definition_hash,
       primary_key: index.primary_key,
       field_plan: Object.fromEntries(buildFieldPlan(index.fields).fields),
     },
@@ -124,16 +125,17 @@ export function buildMappings(
         mappingFor(field),
       ])
     ),
-    ...((index.settings?.provider_options?.elasticsearch as any)?.mappings ??
-      {}),
+    ...((index.settings?.provider_options?.elasticsearch?.mappings as
+      | Partial<estypes.MappingTypeMapping>
+      | undefined) ?? {}),
   }
 }
 
-export function deepMerge<T extends Record<string, any>>(
+export function deepMerge<T extends Record<string, unknown>>(
   left: T,
-  right: Record<string, any>
+  right: Record<string, unknown>
 ): T {
-  const result: any = { ...left }
+  const result: Record<string, unknown> = { ...left }
   for (const [key, value] of Object.entries(right ?? {})) {
     result[key] =
       value &&
@@ -141,8 +143,11 @@ export function deepMerge<T extends Record<string, any>>(
       !Array.isArray(value) &&
       result[key] &&
       typeof result[key] === 'object'
-        ? deepMerge(result[key], value)
+        ? deepMerge(
+            result[key] as Record<string, unknown>,
+            value as Record<string, unknown>
+          )
         : value
   }
-  return result
+  return result as T
 }

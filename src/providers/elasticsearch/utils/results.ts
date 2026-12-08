@@ -1,23 +1,29 @@
 import type { SearchTypes } from '@medusajs/framework/types'
+import type { estypes } from '@elastic/elasticsearch'
 import { mapFacetResults, type NormalizedFacet } from './facets'
 
 export function mapSearchResult(
-  response: any,
+  response: estypes.SearchResponse<Record<string, unknown>>,
   input: SearchTypes.ProviderSearchQuery,
   facets: NormalizedFacet[],
   countMode: string
 ): SearchTypes.SearchResult {
   const total = response.hits?.total
+  const distinctCount = response.aggregations?.distinct_count as
+    | estypes.AggregationsCardinalityAggregate
+    | undefined
   const count =
     countMode === 'none'
       ? null
-      : (response.aggregations?.distinct_count?.value ??
+      : (distinctCount?.value ??
         (typeof total === 'number' ? total : (total?.value ?? 0)))
   return {
-    hits: (response.hits?.hits ?? []).map((hit: any) => ({
-      id: hit._id,
+    hits: (response.hits?.hits ?? []).map((hit) => ({
+      id: hit._id as string,
       document: hit._source ?? {},
-      ...(input.search_options?.include_score ? { score: hit._score } : {}),
+      ...(input.search_options?.include_score
+        ? { score: hit._score as number | undefined }
+        : {}),
       ...(hit.highlight ? { highlights: hit.highlight } : {}),
     })),
     metadata: {

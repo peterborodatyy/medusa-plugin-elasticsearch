@@ -1,5 +1,6 @@
 import { Client } from '@elastic/elasticsearch'
 import { MedusaError } from '@medusajs/framework/utils'
+import type { Logger, SearchTypes } from '@medusajs/framework/types'
 import { ElasticsearchSearchProviderService } from '../service'
 import { wrapElasticsearchError } from '../utils/errors'
 
@@ -7,11 +8,11 @@ const node = process.env.ELASTIC_NODE || 'http://localhost:9200'
 const index = `test_esprov_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
 const client = new Client({ node, requestTimeout: 3000 })
 const provider = new ElasticsearchSearchProviderService(
-  { logger: console as any },
+  { logger: console as unknown as Logger },
   {
     config: { node },
     index_settings: { number_of_replicas: 0 },
-  } as any
+  }
 )
 
 const fields = {
@@ -40,7 +41,7 @@ const fields = {
   sku: { type: 'keyword', searchable: true },
 }
 
-const definition: any = {
+const definition = {
   physical_name: index,
   name: 'integration',
   primary_key: 'id',
@@ -52,9 +53,9 @@ const definition: any = {
     },
   },
   fields,
-}
+} as unknown as SearchTypes.ResolvedSearchIndexDefinition
 
-const documents = [
+const documents: SearchTypes.SearchDocument[] = [
   {
     id: 'p1',
     title: 'Blue leather shoe',
@@ -165,23 +166,23 @@ async function seed() {
   const task = await provider.upsertDocuments({
     index,
     definition,
-    documents: documents as any,
+    documents,
   })
   await provider.waitForTask(task)
 }
 
-async function search(input: Record<string, any> = {}) {
+async function search(input: Partial<SearchTypes.ProviderSearchQuery> = {}) {
   return provider.search({
     index: definition,
     attributes_to_retrieve: ['id', 'title', 'description', 'brand'],
     pagination: { take: 20 },
     ...input,
-  } as any)
+  } as SearchTypes.ProviderSearchQuery)
 }
 
-async function ids(filters: Record<string, any>) {
+async function ids(filters: SearchTypes.SearchFilters) {
   const result = await search({ filters })
-  return result.hits.map((hit: any) => hit.id).sort()
+  return result.hits.map((hit) => hit.id).sort()
 }
 
 async function ifOnline() {
@@ -224,26 +225,24 @@ describe('Elasticsearch provider integration', () => {
   describe('index lifecycle and listing', () => {
     it('creates expected mappings and applies provider settings', async () => {
       if (!(await ifOnline())) return
-      const { [index]: response }: any = await client.indices.getMapping({
-        index,
-      })
+      const mappings = await client.indices.getMapping({ index })
+      const response = mappings[index]!
       expect(response.mappings._meta).toMatchObject({
         medusa_search: true,
         definition_hash: definition.definition_hash,
       })
       expect(String(response.mappings.dynamic)).toBe('false')
-      expect(response.mappings.properties.title.fields.keyword.type).toBe(
-        'keyword'
-      )
-      expect(
-        response.mappings.properties.categories.properties.name.fields.keyword
-          .type
-      ).toBe('keyword')
-      const { [index]: settings }: any = await client.indices.getSettings({
-        index,
+      const keyword = { fields: { keyword: { type: 'keyword' } } }
+      expect(response.mappings).toMatchObject({
+        properties: {
+          title: keyword,
+          categories: { properties: { name: keyword } },
+        },
       })
-      expect(settings.settings.index.number_of_replicas).toBe('0')
-      expect(settings.settings.index.refresh_interval).toBe('1s')
+      const settingsByIndex = await client.indices.getSettings({ index })
+      expect(settingsByIndex[index]?.settings).toMatchObject({
+        index: { number_of_replicas: '0', refresh_interval: '1s' },
+      })
     })
 
     it('keeps documents for an unchanged hash and recreates for a changed hash', async () => {
@@ -257,10 +256,9 @@ describe('Elasticsearch provider integration', () => {
           definition_hash: `${definition.definition_hash}-changed`,
         },
       })
-      const { [index]: mapping }: any = await client.indices.getMapping({
-        index,
-      })
-      expect(mapping.mappings._meta.definition_hash).toBe(
+      const mappings = await client.indices.getMapping({ index })
+      const mapping = mappings[index]!
+      expect(mapping.mappings._meta?.definition_hash).toBe(
         `${definition.definition_hash}-changed`
       )
       expect((await search()).hits).toHaveLength(0)
@@ -274,7 +272,7 @@ describe('Elasticsearch provider integration', () => {
       await client.indices.create({ index: rawIndex })
       try {
         const found = (await provider.listIndexes()).find(
-          (entry: any) => entry.name === index
+          (entry) => entry.name === index
         )
         expect(found).toEqual({
           name: index,
@@ -428,7 +426,7 @@ describe('Elasticsearch provider integration', () => {
     it('supports all, any, and last-term prefix matching', async () => {
       if (!(await ifOnline())) return
       expect(
-        (await search({ q: 'blue running' })).hits.map((h: any) => h.id).sort()
+        (await search({ q: 'blue running' })).hits.map((h) => h.id).sort()
       ).toEqual(['p1', 'p2', 'p7'])
       expect(
         (
@@ -445,7 +443,7 @@ describe('Elasticsearch provider integration', () => {
           attributes_to_search_on: ['title'],
         },
       })
-      expect(last.hits.map((hit: any) => hit.id)).toContain('p7')
+      expect(last.hits.map((hit) => hit.id)).toContain('p7')
     })
 
     it('honors typo tolerance switches and searchable field restrictions', async () => {
@@ -473,7 +471,7 @@ describe('Elasticsearch provider integration', () => {
             q: 'waterproof',
             search_options: { attributes_to_search_on: ['description'] },
           })
-        ).hits.map((hit: any) => hit.id)
+        ).hits.map((hit) => hit.id)
       ).toEqual(['p7'])
       const noIndexTypos = {
         ...definition,
@@ -487,7 +485,7 @@ describe('Elasticsearch provider integration', () => {
         q: 'runnning',
         attributes_to_retrieve: ['id'],
         search_options: { typo_tolerance: true },
-      } as any)
+      } as SearchTypes.ProviderSearchQuery)
       expect(result.hits).toHaveLength(0)
     })
 
@@ -497,14 +495,14 @@ describe('Elasticsearch provider integration', () => {
       expect(
         ranked.hits
           .slice(0, 2)
-          .map((hit: any) => hit.id)
+          .map((hit) => hit.id)
           .sort()
       ).toEqual(['p1', 'p5'])
       expect(
         (
           await search({ q: 'blue running', filters: { status: 'active' } })
         ).hits
-          .map((hit: any) => hit.id)
+          .map((hit) => hit.id)
           .sort()
       ).toEqual(['p1', 'p2', 'p7'])
     })
@@ -516,11 +514,11 @@ describe('Elasticsearch provider integration', () => {
       const page = await search({
         pagination: { skip: 2, take: 3, order: { price: 'ASC' } },
       })
-      expect(page.hits.map((hit: any) => hit.id)).toEqual(['p8', 'p1', 'p6'])
+      expect(page.hits.map((hit) => hit.id)).toEqual(['p8', 'p1', 'p6'])
       expect(
         (
           await search({ pagination: { take: 3, order: { price: 'DESC' } } })
-        ).hits.map((hit: any) => hit.id)
+        ).hits.map((hit) => hit.id)
       ).toEqual(['p5', 'p7', 'p2'])
       const title = await search({
         pagination: { take: 8, order: { title: 'ASC' } },
@@ -588,7 +586,10 @@ describe('Elasticsearch provider integration', () => {
         max: 80,
         count: 8,
       })
-      expect((result.facets as any)?.['categories.name'].values).toEqual([
+      const categoryFacet = result.facets?.['categories.name']
+      expect(
+        categoryFacet?.type === 'value' ? categoryFacet.values : undefined
+      ).toEqual([
         { value: 'Apparel', count: 1 },
         { value: 'Athletic', count: 1 },
         { value: 'Clothing', count: 2 },
@@ -605,7 +606,7 @@ describe('Elasticsearch provider integration', () => {
         search_options: { highlight: true },
       })
       expect(
-        defaultHighlight.hits.some((hit: any) =>
+        defaultHighlight.hits.some((hit) =>
           hit.highlights?.title?.[0]?.includes('<em>')
         )
       ).toBe(true)
@@ -619,8 +620,8 @@ describe('Elasticsearch provider integration', () => {
           },
         },
       })
-      expect((custom.hits[0] as any).highlights.title[0]).toContain('<strong>')
-      expect((custom.hits[0] as any).highlights.title[0]).toContain('</strong>')
+      expect(custom.hits[0].highlights?.title?.[0]).toContain('<strong>')
+      expect(custom.hits[0].highlights?.title?.[0]).toContain('</strong>')
     })
   })
 
@@ -628,7 +629,7 @@ describe('Elasticsearch provider integration', () => {
     it('collapses distinct brands, includes scores, and applies minimum score', async () => {
       if (!(await ifOnline())) return
       const distinct = await search({ search_options: { distinct: 'brand' } })
-      const brands = distinct.hits.map((hit: any) => hit.document.brand)
+      const brands = distinct.hits.map((hit) => hit.document.brand)
       expect(new Set(brands).size).toBe(brands.length)
       expect(brands).toHaveLength(4)
       const scored = await search({
@@ -667,10 +668,10 @@ describe('Elasticsearch provider integration', () => {
           pagination: { take: 5 },
           search_options: {},
         },
-      ] as any)
-      expect(
-        results.map((result: any) => result.hits.map((hit: any) => hit.id))
-      ).toEqual([['p8'], ['p3', 'p6']])
+      ])
+      expect(results.map((result) => result.hits.map((hit) => hit.id))).toEqual(
+        [['p8'], ['p3', 'p6']]
+      )
     })
 
     it('rejects vector, locale, and cursor search options', async () => {
@@ -697,12 +698,12 @@ describe('Elasticsearch provider integration', () => {
       await provider.deleteDocuments({
         index,
         filters: { id: ['p1', 'p2'] },
-      } as any)
+      })
       expect(await ids({ status: 'active' })).toEqual(['p4', 'p7'])
       await provider.deleteDocuments({
         index,
         filters: { status: 'draft' },
-      } as any)
+      })
       expect(await ids({ status: 'draft' })).toEqual([])
       await seed()
       await provider.clearIndex({ index })

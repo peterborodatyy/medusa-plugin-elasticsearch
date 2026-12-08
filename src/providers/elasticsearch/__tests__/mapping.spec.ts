@@ -1,6 +1,7 @@
+import type { SearchTypes } from '@medusajs/framework/types'
 import { buildFieldPlan, buildMappings } from '../utils/mapping'
 
-const definition: any = {
+const definition = {
   physical_name: 'p',
   primary_key: 'id',
   definition_hash: 'hash',
@@ -11,11 +12,19 @@ const definition: any = {
     vector: { type: 'vector', dimensions: 3 },
     nested: { type: 'object', fields: { name: { type: 'text', array: true } } },
   },
-}
+} as unknown as SearchTypes.ResolvedSearchIndexDefinition
 
 describe('Elasticsearch mapping', () => {
   it('maps supported fields and metadata', () => {
-    const mapping = buildMappings(definition)
+    const mapping = buildMappings(definition) as unknown as {
+      dynamic?: boolean
+      _meta?: Record<string, unknown>
+      properties: {
+        title: { fields: { keyword: { ignore_above?: number } } }
+        vector: Record<string, unknown>
+        nested: { properties: { name: { type?: string } } }
+      }
+    }
     expect(mapping.dynamic).toBe(false)
     expect(mapping._meta).toMatchObject({
       medusa_search: true,

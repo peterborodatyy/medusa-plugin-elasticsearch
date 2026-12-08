@@ -45,12 +45,12 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
         if (!isNotFound(error)) throw error
       }
       if (exists) {
-        const current: any = await this.client.indices.getMapping({
+        const current = await this.client.indices.getMapping({
           index: name,
         })
         if (
           current[name]?.mappings?._meta?.definition_hash ===
-          (index as any).definition_hash
+          index.definition_hash
         ) {
           this.plans.set(name, buildFieldPlan(index.fields, index.primary_key))
           return { index: name, status: 'succeeded' }
@@ -58,8 +58,10 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
         await this.client.indices.delete({ index: name })
       }
       const settings = deepMerge(
-        (this.options_.index_settings ?? {}) as any,
-        (index.settings?.provider_options?.elasticsearch as any)?.settings ?? {}
+        this.options_.index_settings ?? {},
+        (asRecord(index.settings?.provider_options?.elasticsearch).settings as
+          | Record<string, unknown>
+          | undefined) ?? {}
       )
       await this.client.indices.create({
         index: name,
@@ -90,7 +92,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
 
   async listIndexes(): Promise<SearchTypes.SearchIndexInfo[]> {
     try {
-      const [mappings, cats]: [any, any] = await Promise.all([
+      const [mappings, cats] = await Promise.all([
         this.client.indices.getMapping({
           index: '*',
           expand_wildcards: 'open',
@@ -98,15 +100,14 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
         this.client.cat.indices({ format: 'json', expand_wildcards: 'open' }),
       ])
       const counts = new Map<string, number>(
-        (cats ?? []).map((row: any) => [
-          row.index,
-          Number(row['docs.count'] ?? 0),
-        ])
+        (cats ?? [])
+          .filter((row): row is typeof row & { index: string } =>
+            Boolean(row.index)
+          )
+          .map((row) => [row.index, Number(row['docs.count'] ?? 0)])
       )
       return Object.entries(mappings)
-        .filter(
-          ([, value]: any) => value.mappings?._meta?.medusa_search === true
-        )
+        .filter(([, value]) => value.mappings?._meta?.medusa_search === true)
         .map(([name]) => ({
           name,
           provider: ElasticsearchSearchProviderService.identifier,
@@ -141,7 +142,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
         if (!operations.length) continue
         const response = await this.client.bulk({ operations, refresh: false })
         if (response.errors) {
-          const item = response.items.find((entry: any) => entry.index?.error)
+          const item = response.items.find((entry) => entry.index?.error)
           throw Object.assign(
             new Error(
               item?.index?.error?.reason ?? 'Elasticsearch bulk indexing failed'
@@ -181,14 +182,19 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
     const cached = this.plans.get(index)
     if (cached) return cached
     try {
-      const mapping: any = await this.client.indices.getMapping({ index })
+      const mapping = await this.client.indices.getMapping({ index })
       const meta = mapping[index]?.mappings?._meta
       if (!meta?.medusa_search)
         throw new MedusaError(
           MedusaError.Types.NOT_FOUND,
           `Search index "${index}" was not found`
         )
-      const fields = new Map<string, any>(Object.entries(meta.field_plan ?? {}))
+      const fields = new Map(
+        Object.entries(asRecord(meta.field_plan)) as [
+          string,
+          FieldPlan['fields'] extends Map<string, infer T> ? T : never,
+        ][]
+      )
       const plan = { primary_key: meta.primary_key ?? 'id', fields }
       this.plans.set(index, plan)
       return plan
@@ -213,13 +219,12 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
           (Array.isArray(values) && values.every((v) => typeof v === 'string')))
       ) {
         const operations = (Array.isArray(values) ? values : [values]).flatMap(
-          (id: string) => [{ delete: { _index: index, _id: id } }]
+          (id) => [{ delete: { _index: index, _id: id } }]
         )
         if (operations.length) {
           const response = await this.client.bulk({ operations, refresh: true })
           const failure = response.items.find(
-            (entry: any) =>
-              entry.delete?.error && entry.delete.error.status !== 404
+            (entry) => entry.delete?.error && entry.delete.error.status !== 404
           )?.delete?.error
           if (failure) {
             throw Object.assign(
@@ -268,10 +273,10 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
   ): Promise<SearchTypes.SearchResult> {
     try {
       const { body, facets, count } = buildSearchBody(input)
-      const response: any = await this.client.search({
+      const response = await this.client.search<Record<string, unknown>>({
         index: input.index.physical_name,
         ...body,
-      } as any)
+      })
       return mapSearchResult(response, input, facets, count)
     } catch (error) {
       return wrapElasticsearchError(error)
@@ -288,21 +293,34 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
         { index: input.index.physical_name },
         built[i].body,
       ])
-      const response: any = await this.client.msearch({
+      const response = await this.client.msearch<Record<string, unknown>>({
         searches: operations,
-      } as any)
-      return response.responses.map((item: any, i: number) => {
-        if (item.error) {
+      })
+      return response.responses.map((item, i) => {
+        if ('error' in item && item.error) {
           const err = Object.assign(
             new Error(item.error.reason ?? 'Elasticsearch multi-search failed'),
             { statusCode: item.status, meta: { body: { error: item.error } } }
           )
           return wrapElasticsearchError(err)
         }
-        return mapSearchResult(item, inputs[i], built[i].facets, built[i].count)
+        return mapSearchResult(
+          item as import('@elastic/elasticsearch').estypes.SearchResponse<
+            Record<string, unknown>
+          >,
+          inputs[i],
+          built[i].facets,
+          built[i].count
+        )
       })
     } catch (error) {
       return wrapElasticsearchError(error)
     }
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+    ? (value as Record<string, unknown>)
+    : {}
 }

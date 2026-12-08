@@ -1,5 +1,6 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
+import type { estypes } from '@elastic/elasticsearch'
 import { buildFacetAggregations, normalizeFacets } from './facets'
 import { compileFilters } from './filters'
 import { buildFieldPlan, type PlannedField } from './mapping'
@@ -18,13 +19,13 @@ const fail = (message: string): never => {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, message)
 }
 export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
-  body: Record<string, any>
+  body: estypes.SearchRequest
   facets: ReturnType<typeof normalizeFacets>
   count: string
 } {
   const index = input.index
   const plan = buildFieldPlan(index.fields, index.primary_key)
-  const options: any = input.search_options ?? {}
+  const options = input.search_options ?? {}
   if (options.locales?.length)
     fail('Query-time locales are not supported by the Elasticsearch provider')
   if (options.vector)
@@ -40,11 +41,11 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
   const fields: string[] = (
     options.attributes_to_search_on
       ? searchable.filter((f) =>
-          options.attributes_to_search_on.includes(f.path)
+          options.attributes_to_search_on?.includes(f.path)
         )
       : searchable
   ).map(weighted)
-  const typo = index.settings?.typo_tolerance as any
+  const typo = index.settings?.typo_tolerance
   const fuzzyEnabled =
     typo?.enabled !== false && options.typo_tolerance !== false
   const fuzziness = `AUTO:${typo?.min_word_size_for_one_typo ?? 5},${typo?.min_word_size_for_two_typos ?? 9}`
@@ -52,18 +53,23 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
     (typo?.disabled_on_attributes ?? []).includes(f.split('^')[0])
   )
   const fuzzyFields = fields.filter((f: string) => !exactFields.includes(f))
-  let textClause: any = { match_all: {} }
+  let textClause: estypes.QueryDslQueryContainer = { match_all: {} }
   if (q) {
     const strategy = options.match_strategy ?? 'all'
-    const make = (text: string, fs: string[], extra: any = {}) => ({
-      multi_match: {
-        query: text,
-        fields: fs,
-        operator: 'and',
-        ...(fuzzyEnabled ? { fuzziness } : {}),
-        ...extra,
-      },
-    })
+    const make = (
+      text: string,
+      fs: string[],
+      extra: Record<string, unknown> = {}
+    ): estypes.QueryDslQueryContainer =>
+      ({
+        multi_match: {
+          query: text,
+          fields: fs,
+          operator: 'and',
+          ...(fuzzyEnabled ? { fuzziness } : {}),
+          ...extra,
+        },
+      }) as estypes.QueryDslQueryContainer
     const exact = (text: string) =>
       exactFields.length ? make(text, exactFields, { fuzziness: 0 }) : undefined
     if (!fields.length) textClause = { match_none: {} }
@@ -74,7 +80,9 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
             make(q, fuzzyFields, { operator: 'or' }),
             exact(q),
             { multi_match: { query: q, fields, type: 'phrase' } },
-          ].filter(Boolean),
+          ].filter((clause): clause is estypes.QueryDslQueryContainer =>
+            Boolean(clause)
+          ),
           minimum_should_match: 1,
         },
       }
@@ -91,7 +99,9 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
                 : {}
             ),
             exact(term),
-          ].filter(Boolean),
+          ].filter((clause): clause is estypes.QueryDslQueryContainer =>
+            Boolean(clause)
+          ),
           minimum_should_match: 1,
         },
       }))
@@ -103,10 +113,14 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
       }
     }
   }
-  const filters = compileFilters(input.filters, plan).bool.filter
+  const compiledFilters = compileFilters(input.filters, plan)
+  const filters =
+    compiledFilters && 'bool' in compiledFilters
+      ? (compiledFilters.bool?.filter ?? [])
+      : []
   const query = { bool: { must: [textClause], filter: filters } }
   const count = options.count ?? 'exact'
-  const body: Record<string, any> = {
+  const body: estypes.SearchRequest = {
     query,
     _source: input.attributes_to_retrieve.length
       ? input.attributes_to_retrieve
@@ -120,13 +134,14 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
         : {}),
   }
   if (options.min_score !== undefined) body.min_score = options.min_score
-  const order = input.pagination?.order as Record<string, string> | undefined
+  const order = input.pagination?.order
   if (order)
     body.sort = Object.entries(order).map(([field, direction]) => {
-      if (field === SEARCH_SCORE_KEY) return { _score: direction.toLowerCase() }
+      if (field === SEARCH_SCORE_KEY)
+        return { _score: { order: direction.toLowerCase() as 'asc' | 'desc' } }
       const planned = plan.fields.get(field)
       if (!planned?.field.sortable) fail(`Field "${field}" is not sortable`)
-      return { [planned!.target]: direction.toLowerCase() }
+      return { [planned!.target]: direction.toLowerCase() as 'asc' | 'desc' }
     })
   const distinct = options.distinct ?? index.settings?.distinct_attribute
   if (distinct) {
@@ -151,7 +166,7 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
     const snippet = highlight.snippet
     const highlightFields: string[] = highlight.fields?.length
       ? highlight.fields
-      : fields.map((f: string) => f.split('^')[0])
+      : fields.map((f) => f.split('^')[0])
     body.highlight = {
       fields: Object.fromEntries(
         highlightFields.map((f: string) => [

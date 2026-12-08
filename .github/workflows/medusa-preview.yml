@@ -1,0 +1,30 @@
+name: Medusa preview
+
+# Runs the E2E fixture against Medusa's next release before it ships, so a
+# breaking change in the Search Module provider contract shows up early.
+# GitHub emails a failed scheduled run to whoever last changed the schedule.
+on:
+  schedule:
+    # Mondays and Thursdays, 06:00 UTC
+    - cron: '0 6 * * 1,4'
+  workflow_dispatch:
+    inputs:
+      medusa:
+        description: npm dist-tag or version of @medusajs/* (preview, snapshot, latest, 2.24.0, ...)
+        type: string
+        default: preview
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: E2E (Medusa ${{ inputs.medusa || 'preview' }}, Elasticsearch ${{ matrix.elasticsearch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        elasticsearch: ['9.5.7']
+    uses: ./.github/workflows/e2e.yml
+    with:
+      elasticsearch: ${{ matrix.elasticsearch }}
+      medusa: ${{ inputs.medusa || 'preview' }}

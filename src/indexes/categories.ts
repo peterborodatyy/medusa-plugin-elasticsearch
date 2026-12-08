@@ -4,6 +4,7 @@ import {
   graphSeed,
   search,
 } from '@medusajs/framework/utils'
+import type { SearchTypes } from '@medusajs/framework/types'
 
 const categoryFields = search.define({
   id: search.keyword().filterable(),
@@ -32,14 +33,20 @@ const graphFields = [
 // `/store/search` does not scope category indexes, so inactive and internal
 // categories are kept out of the index. The graph helpers delete a category
 // once this drops it.
-function transformCategories(rows: any[]) {
+type CategoryGraphRow = Record<string, unknown> & {
+  id: string
+  is_active?: boolean | null
+  is_internal?: boolean | null
+}
+
+function transformCategories(rows: CategoryGraphRow[]) {
   return rows.filter((row) => row.is_active && !row.is_internal)
 }
 
 export type CategorySearchIndexOptions = {
   name?: string
   provider?: string
-  fields?: Record<string, any>
+  fields?: SearchTypes.SearchSchema
   events?: string[]
   /** Extra `query.graph` fields to read, e.g. for fields added through `fields`. */
   graph_fields?: string[]
@@ -64,8 +71,11 @@ export function defineCategorySearchIndex(
       'product-category.updated',
       'product-category.deleted',
     ],
-    seed: graphSeed({ fields: read, transform: transformCategories }),
-    consume: graphConsume({
+    seed: graphSeed<typeof fields, CategoryGraphRow>({
+      fields: read,
+      transform: transformCategories,
+    }),
+    consume: graphConsume<typeof fields, CategoryGraphRow>({
       fields: read,
       transform: transformCategories,
     }),

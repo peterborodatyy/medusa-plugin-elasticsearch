@@ -135,7 +135,7 @@ The product index holds products of every status; Medusa filters storefront resu
 
 Their options accept `name`, `provider`, `fields`, `graph_fields`, and `events`. The product helper also accepts `currencies`; it defaults to no currencies and adds no price fields unless configured. Each currency adds four fields: `min_price_<currency>` and `max_price_<currency>` are filterable, sortable, retrievable floats with range and stats facets; `original_price_<currency>` is a retrievable float; and `on_sale_<currency>` is a filterable, facetable, retrievable boolean. These amounts are calculated by Medusa's Pricing Module for the currency without region or customer context. Adding a currency changes the product index schema, so run `db:migrate` again.
 
-Price list changes, and price lists starting or ending, do not emit events in Medusa. Schedule a reindex after changing a price list, for example with `{ "strategy": "in_place" }`.
+The product helper does not follow price list events yet, and a price list starting or ending emits no event in Medusa. Schedule a reindex after changing a price list and around its start and end dates, for example with `{ "strategy": "in_place" }`.
 
 Fields you pass are added to, or replace, the built-in ones (including price fields); list the matching `query.graph` fields in `graph_fields` so they are read from the database:
 

@@ -7,30 +7,42 @@ const plan = buildFieldPlan({
   tags: { type: 'keyword', array: true },
   active: { type: 'boolean' },
   age: { type: 'integer' },
-} as any)
+} as Record<string, SearchTypes.SearchFieldDefinition>)
+type TestQuery = {
+  bool?: {
+    filter?: TestQuery[]
+    should?: TestQuery[]
+    must_not?: TestQuery[]
+  }
+  terms?: Record<string, unknown[]>
+  match_none?: Record<string, never>
+}
 
 describe('Elasticsearch filter compiler', () => {
   it('maps exact values, text keyword fields, and boolean casts', () => {
-    const query: any = compileFilters(
-      { title: 'shoe', active: 'true' } as any,
+    const query = compileFilters(
+      { title: 'shoe', active: 'true' },
       plan
-    )
-    expect(query.bool.filter).toContainEqual({
+    ) as unknown as TestQuery
+    expect(query.bool?.filter).toContainEqual({
       terms: { 'title.keyword': ['shoe'] },
     })
-    expect(query.bool.filter).toContainEqual({ terms: { active: [true] } })
+    expect(query.bool?.filter).toContainEqual({ terms: { active: [true] } })
   })
   it('supports array containment and empty inclusion', () => {
-    const query: any = compileFilters(
-      { tags: { $contains: ['a', 'b'] }, age: { $in: [] } } as any,
+    const query = compileFilters(
+      { tags: { $contains: ['a', 'b'] }, age: { $in: [] } },
       plan
+    ) as unknown as TestQuery
+    expect(query.bool?.filter?.[0].bool?.filter?.[0].bool?.filter).toHaveLength(
+      2
     )
-    expect(query.bool.filter[0].bool.filter[0].bool.filter).toHaveLength(2)
     expect(JSON.stringify(query)).toContain('"match_none":{}')
   })
   it('rejects unknown fields', () => {
-    expect(() => compileFilters({ nope: 1 } as any, plan)).toThrow(
+    expect(() => compileFilters({ nope: 1 }, plan)).toThrow(
       'Unknown filter field "nope"'
     )
   })
 })
+import type { SearchTypes } from '@medusajs/framework/types'
