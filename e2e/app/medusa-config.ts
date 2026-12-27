@@ -1,4 +1,5 @@
 import { loadEnv, defineConfig } from '@medusajs/framework/utils'
+import { embedder } from './src/lib/embedder'
 
 loadEnv(process.env.NODE_ENV || 'development', process.cwd())
 
@@ -31,6 +32,7 @@ module.exports = defineConfig({
             resolve: 'medusa-plugin-elasticsearch/providers/elasticsearch',
             id: 'elasticsearch',
             options: {
+              embedder,
               config: {
                 node: process.env.ELASTIC_NODE || 'http://localhost:9200',
                 // Optional, for checks against a secured cluster.

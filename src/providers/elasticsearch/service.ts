@@ -1,4 +1,4 @@
-import { Client } from '@elastic/elasticsearch'
+import { Client, type estypes } from '@elastic/elasticsearch'
 import type { Logger, SearchTypes } from '@medusajs/framework/types'
 import { AbstractSearchProviderService } from '@medusajs/framework/utils'
 import { MedusaError } from '@medusajs/framework/utils'
@@ -10,8 +10,17 @@ import {
   type FieldPlan,
 } from './utils/mapping'
 import { compileFilters } from './utils/filters'
-import { buildSearchBody } from './utils/query'
-import { mapSearchResult } from './utils/results'
+import {
+  embedDocuments,
+  embeddedFields,
+  requireEmbedder,
+  validateVector,
+} from './utils/embeddings'
+import {
+  planSearch,
+  type EmbedQuery,
+  type SearchResponseItem,
+} from './utils/search-plan'
 import { isNotFound, wrapElasticsearchError } from './utils/errors'
 
 type Deps = { logger: Logger }
@@ -36,6 +45,11 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
   }): Promise<SearchTypes.SearchTask> {
     const name = index.physical_name
     try {
+      const plan = buildFieldPlan(index.fields, index.primary_key)
+      // Checked before an existing index is dropped below.
+      for (const field of embeddedFields(plan))
+        requireEmbedder(this.options_.embedder, field)
+      const mappings = buildMappings(index)
       let exists = false
       try {
         exists = (
@@ -52,7 +66,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
           current[name]?.mappings?._meta?.definition_hash ===
           index.definition_hash
         ) {
-          this.plans.set(name, buildFieldPlan(index.fields, index.primary_key))
+          this.plans.set(name, plan)
           return { index: name, status: 'succeeded' }
         }
         await this.client.indices.delete({ index: name })
@@ -66,9 +80,9 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
       await this.client.indices.create({
         index: name,
         settings,
-        mappings: buildMappings(index),
+        mappings,
       })
-      this.plans.set(name, buildFieldPlan(index.fields, index.primary_key))
+      this.plans.set(name, plan)
       return { index: name, status: 'succeeded' }
     } catch (error) {
       return wrapElasticsearchError(error)
@@ -129,8 +143,18 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
     documents: SearchTypes.SearchDocument[]
   }): Promise<SearchTypes.SearchTask> {
     try {
+      const plan = buildFieldPlan(definition.fields, definition.primary_key)
+      const embedded = embeddedFields(plan)
       for (let i = 0; i < documents.length; i += 500) {
-        const operations = documents.slice(i, i + 500).flatMap((doc) => [
+        const batch = documents.slice(i, i + 500)
+        const ready = embedded.length
+          ? await embedDocuments(
+              batch,
+              embedded,
+              requireEmbedder(this.options_.embedder, embedded[0])
+            )
+          : batch
+        const operations = ready.flatMap((doc) => [
           {
             index: {
               _index: index,
@@ -154,10 +178,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
           )
         }
       }
-      this.plans.set(
-        index,
-        buildFieldPlan(definition.fields, definition.primary_key)
-      )
+      this.plans.set(index, plan)
       return { id: `refresh:${index}`, index, status: 'enqueued' }
     } catch (error) {
       return wrapElasticsearchError(error)
@@ -272,12 +293,18 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
     input: SearchTypes.ProviderSearchQuery
   ): Promise<SearchTypes.SearchResult> {
     try {
-      const { body, facets, count } = buildSearchBody(input)
-      const response = await this.client.search<Record<string, unknown>>({
-        index: input.index.physical_name,
-        ...body,
-      })
-      return mapSearchResult(response, input, facets, count)
+      const plan = await planSearch(input, this.queryEmbedder())
+      const index = input.index.physical_name
+      if (plan.bodies.length === 1)
+        return plan.toResult([
+          (await this.client.search<Record<string, unknown>>({
+            index,
+            ...plan.bodies[0],
+          })) as SearchResponseItem,
+        ])
+      return plan.toResult(
+        await this.multiSearch(plan.bodies.map((body) => ({ index, body })))
+      )
     } catch (error) {
       return wrapElasticsearchError(error)
     }
@@ -288,33 +315,48 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
   ): Promise<SearchTypes.SearchResult[]> {
     if (!inputs.length) return []
     try {
-      const built = inputs.map((input) => buildSearchBody(input))
-      const operations = inputs.flatMap((input, i) => [
-        { index: input.index.physical_name },
-        built[i].body,
-      ])
-      const response = await this.client.msearch<Record<string, unknown>>({
-        searches: operations,
-      })
-      return response.responses.map((item, i) => {
-        if ('error' in item && item.error) {
-          const err = Object.assign(
-            new Error(item.error.reason ?? 'Elasticsearch multi-search failed'),
-            { statusCode: item.status, meta: { body: { error: item.error } } }
-          )
-          return wrapElasticsearchError(err)
-        }
-        return mapSearchResult(
-          item as import('@elastic/elasticsearch').estypes.SearchResponse<
-            Record<string, unknown>
-          >,
-          inputs[i],
-          built[i].facets,
-          built[i].count
+      const embedQuery = this.queryEmbedder()
+      const plans = await Promise.all(
+        inputs.map((input) => planSearch(input, embedQuery))
+      )
+      const responses = await this.multiSearch(
+        plans.flatMap((plan, i) =>
+          plan.bodies.map((body) => ({
+            index: inputs[i].index.physical_name,
+            body,
+          }))
         )
-      })
+      )
+      let offset = 0
+      return plans.map((plan) =>
+        plan.toResult(responses.slice(offset, (offset += plan.bodies.length)))
+      )
     } catch (error) {
       return wrapElasticsearchError(error)
+    }
+  }
+
+  private async multiSearch(
+    searches: { index: string; body: estypes.SearchRequest }[]
+  ): Promise<SearchResponseItem[]> {
+    if (!searches.length) return []
+    const { responses } = await this.client.msearch<Record<string, unknown>>({
+      searches: searches.flatMap(({ index, body }) => [{ index }, body]),
+    })
+    return responses
+  }
+
+  /**
+   * Embeds query texts, each one once: storefronts send the same query several
+   * times in a request, for the hits and for every facet.
+   */
+  private queryEmbedder(): EmbedQuery {
+    const vectors = new Map<string, Promise<number[]>>()
+    return async (text, field) => {
+      const embedder = requireEmbedder(this.options_.embedder, field)
+      const vector = vectors.get(text) ?? embedder(text)
+      vectors.set(text, vector)
+      return validateVector(await vector, field)
     }
   }
 }

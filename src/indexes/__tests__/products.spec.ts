@@ -174,3 +174,88 @@ describe('product index price list subscriptions', () => {
     }
   })
 })
+
+describe('product index embeddings', () => {
+  const define = (options?: Parameters<typeof defineProductSearchIndex>[0]) => {
+    const medusaGlobal = globalThis as unknown as {
+      MedusaModule?: { setSearchIndex?: jest.Mock }
+    }
+    const previousMedusaModule = medusaGlobal.MedusaModule
+    medusaGlobal.MedusaModule = { setSearchIndex: jest.fn() }
+    try {
+      return defineProductSearchIndex(options)
+    } finally {
+      medusaGlobal.MedusaModule = previousMedusaModule
+    }
+  }
+
+  const consume = async (
+    options: Parameters<typeof defineProductSearchIndex>[0],
+    row: Record<string, unknown>
+  ) => {
+    const definition = define(options)
+    const graph = jest.fn().mockResolvedValue({ data: [row] })
+    const context = {
+      ...makeContext(graph),
+      index: { entity: 'product', primary_key: 'id' },
+    } as SearchTypes.SearchIngestionContext
+    const mutations = await definition.consume?.(
+      event('product.updated', { id: 'product_1' }),
+      context
+    )
+    return { definition, mutations }
+  }
+
+  it('adds an embedded vector field and joins default product text', async () => {
+    const { definition, mutations } = await consume(
+      { embedding: { dimensions: 8 } },
+      {
+        id: 'product_1',
+        title: '  Tee ',
+        subtitle: 'Soft cotton',
+        description: '',
+        collection: { title: 'Summer' },
+        type: { value: 'Apparel' },
+        categories: [{ name: 'Clothing' }],
+        tags: [{ value: 'Organic' }],
+      }
+    )
+
+    expect(definition.fields.embedding).toBeDefined()
+    expect(JSON.stringify(mutations)).toContain(
+      'Tee\\nSoft cotton\\nApparel\\nSummer\\nClothing\\nOrganic'
+    )
+  })
+
+  it('uses custom text and omits blank embedding input', async () => {
+    const { mutations } = await consume(
+      {
+        embedding: {
+          dimensions: 8,
+          text: (product) => String(product.material ?? ''),
+        },
+      },
+      { id: 'product_1', material: 'linen' }
+    )
+    expect(JSON.stringify(mutations)).toContain('linen')
+
+    const blank = await consume(
+      { embedding: { dimensions: 8, text: () => '  ' } },
+      { id: 'product_1', title: 'Ignored' }
+    )
+    expect(JSON.stringify(blank.mutations)).not.toContain('embedding')
+  })
+
+  it('rejects a custom embedding field when embedding is configured', () => {
+    expect(() =>
+      define({
+        embedding: { dimensions: 8 },
+        fields: { embedding: {} as never },
+      })
+    ).toThrow('field "embedding" is reserved')
+  })
+
+  it('does not add an embedding field by default', () => {
+    expect(define().fields).not.toHaveProperty('embedding')
+  })
+})

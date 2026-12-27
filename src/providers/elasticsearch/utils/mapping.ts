@@ -21,16 +21,19 @@ export function buildFieldPlan(
   const planned = new Map<string, PlannedField>()
   const visit = (
     defs: Record<string, SearchTypes.SearchFieldDefinition>,
-    prefix = ''
+    prefix = '',
+    inArrayObject = false
   ) => {
     for (const [name, field] of Object.entries(defs)) {
       const path = prefix ? `${prefix}.${name}` : name
-      if (field.type === 'object' && field.fields) visit(field.fields, path)
+      if (field.type === 'object' && field.fields)
+        visit(field.fields, path, inArrayObject || Boolean(field.array))
       else
         planned.set(path, {
           path,
           type: field.type,
-          array: Boolean(field.array),
+          array:
+            Boolean(field.array) || (field.type === 'vector' && inArrayObject),
           field,
           target: field.type === 'text' ? `${path}.keyword` : path,
         })
@@ -41,14 +44,20 @@ export function buildFieldPlan(
 }
 
 function mappingFor(
-  field: SearchTypes.SearchFieldDefinition
+  field: SearchTypes.SearchFieldDefinition,
+  path = '',
+  inArrayObject = false
 ): estypes.MappingProperty {
   const children =
     field.type === 'object'
       ? Object.fromEntries(
           Object.entries(field.fields ?? {}).map(([key, value]) => [
             key,
-            mappingFor(value),
+            mappingFor(
+              value,
+              path ? `${path}.${key}` : key,
+              inArrayObject || Boolean(field.array)
+            ),
           ])
         )
       : undefined
@@ -82,10 +91,10 @@ function mappingFor(
       base = { type: 'object', properties: children }
       break
     case 'vector':
-      if (field.embed)
+      if (field.array || inArrayObject)
         throw new MedusaError(
           MedusaError.Types.INVALID_DATA,
-          'Elasticsearch provider does not support vector fields with embed: true'
+          `Vector field "${path}" cannot be an array or belong to an array object`
         )
       if (!field.dimensions)
         throw new MedusaError(
@@ -122,7 +131,7 @@ export function buildMappings(
     properties: Object.fromEntries(
       Object.entries(index.fields).map(([key, field]) => [
         key,
-        mappingFor(field),
+        mappingFor(field, key),
       ])
     ),
     ...((index.settings?.provider_options?.elasticsearch?.mappings as

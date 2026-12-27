@@ -23,18 +23,19 @@ Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa
 - Optional per-currency price fields on products (min, max, original price, on sale) for price sorting, filters and facets.
 - Works next to Medusa's Postgres search provider; each index picks its provider.
 - Weighted free text search and typo tolerance.
+- Vector and hybrid (keyword plus vector) search with your own embedding model. Works on Elasticsearch's free Basic license.
 - `all`, `any`, and `last` match strategies.
 - Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
 - Sorting, value/range/stats facets, highlighting, distinct values, minimum score, and scores.
 - Elasticsearch index settings and mappings customization.
-- **Not supported yet:** vector or semantic search, cursor pagination, and query time locales.
+- **Not supported yet:** cursor pagination and query time locales.
 
 ## Prerequisites
 
 - Medusa 2.23 or later.
 - Elasticsearch 9.x or Elastic Cloud.
 
-Tested end to end with Medusa 2.23.2 and 2.24.0-preview, and Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth).
+Tested end to end with Medusa 2.23.2 and 2.25.5, and Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth).
 
 ## Installation
 
@@ -208,6 +209,94 @@ The response contains a `results` array. Each result has `hits`, `facets` when r
 
 Product searches are scoped by Medusa to published products and the sales channels attached to the request's publishable key, provided the index declares the corresponding filterable fields.
 
+## Vector and hybrid search
+
+Vector search finds products by meaning, so "carryall" can find a tote bag. Hybrid search combines it with keyword search. Both work on Elasticsearch's free Basic license: the provider merges the two rankings itself, because Elasticsearch's own `rrf` and `linear` retrievers need a paid one.
+
+### Set up
+
+Add an `embedder` to the provider options. It takes a text and returns its vector, like the `embedder` of Medusa's Postgres provider, and can call any embedding service or local model:
+
+```ts
+const embedder = async (text: string): Promise<number[]> => {
+  const response = await fetch(process.env.EMBEDDINGS_URL!, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.EMBEDDINGS_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ model: process.env.EMBEDDINGS_MODEL, input: text }),
+  })
+  if (!response.ok) {
+    // With `status` set, a reindex waits and retries after a rate limit (429).
+    throw Object.assign(new Error(`Embeddings API returned ${response.status}`), {
+      status: response.status,
+    })
+  }
+  const { data } = await response.json()
+  return data[0].embedding
+}
+```
+
+Then turn on `embedding` in the product index, with the number of dimensions your model returns:
+
+```ts
+export default defineProductSearchIndex({ embedding: { dimensions: 1536 } })
+```
+
+This adds an `embedding` field built from the title, subtitle, description, type, collection, categories, and tags. To embed something else, pass `text`. It receives the product as read from the database, including any `graph_fields`:
+
+```ts
+export default defineProductSearchIndex({
+  graph_fields: ['material'],
+  embedding: {
+    dimensions: 1536,
+    text: (product) => `${product.title} ${product.material ?? ''}`,
+  },
+})
+```
+
+In your own index definitions, declare `search.vector(1536).embed()` and put the text on that field. If you compute vectors yourself, declare `search.vector(1536)` and put the numbers on it; no `embedder` is needed. A vector field cannot be an array or sit inside an array of objects.
+
+### Search
+
+Vector search only:
+
+```json
+{
+  "entity": "product",
+  "search_options": { "vector": { "query": "something to carry groceries in" } }
+}
+```
+
+Hybrid search, with a keyword query in `filters.q`:
+
+```json
+{
+  "entity": "product",
+  "filters": { "q": "bag" },
+  "search_options": { "vector": { "query": "bag", "semantic_ratio": 0.6 } }
+}
+```
+
+| Option | Description |
+| --- | --- |
+| `query` | Text to embed and search with. |
+| `value` | A vector to search with, instead of `query`. |
+| `semantic_ratio` | Weight of the vector ranking: `0` is keyword only, `1` is vector only. Defaults to `0.5` with `filters.q` and `1` without. |
+| `field` | The vector field. Needed only when the index has more than one. |
+
+### Good to know
+
+- **Order.** Results can only be ordered by relevance (`_score`), and `skip + take` can be at most 10,000.
+- **Count and facets.** They cover every match of the filters that has a vector (or, in hybrid search, matches the keywords), not only close matches. `min_score` does not change them.
+- **Scores.** Hybrid scores come from rank positions and are at most about 0.016, so a `min_score` for keyword search does not fit hybrid search.
+- **Embedding calls.** Every product update embeds the product's text again, even if only a price changed, and so does a reindex. If your service charges per call, cache vectors by text in your `embedder`.
+- **Failed embedding calls.** If the `embedder` fails while a product update is indexed, the index keeps the old document, and by default Medusa does not try again. Turn on [event retries](#production-notes), or repair the index with an `in_place` reindex. Keyword search keeps working while the embedding service is down; vector and hybrid searches return an error.
+- **Public endpoint.** `/store/search` is public, and each request with `vector.query` calls your `embedder`. Rate limit the route.
+- **Changing the model.** If the number of dimensions changes, run `db:migrate`, and the next start rebuilds the index. If it stays the same, reindex.
+- **Ranking precision.** Elasticsearch compares compressed vectors by default, so on some versions (9.0.0 in our tests) products with nearly equal scores can swap places.
+
 ## Admin
 
 The dashboard's **Settings → Search** page lists the indexes with their provider, status, and fields, and can reindex or delete them. The same is available through the API: `GET /admin/search-indexes`, and `POST /admin/search-indexes/:id/reindex`, for example:
@@ -231,7 +320,8 @@ curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: B
 - **Event throughput.** Index updates run as event subscribers. Medusa's Redis event bus handles one event at a time by default; raise it with `workerOptions: { concurrency: 10 }` in the `@medusajs/medusa/event-bus-redis` options if large imports sync slowly. In our tests this roughly doubled live sync speed. A full reindex does not depend on it (5,000 products reindex in about 11 seconds on a single node).
 - **Imports through scripts.** A `medusa exec` script can exit before the events of its last workflow are sent, so the last batch is not indexed. After an import, run an `in_place` reindex with `since` set to the import start (see [Admin](#admin)).
 - **Sales channel links.** Linking products to a sales channel through `POST /admin/sales-channels/:id/products` emits no product event, so the product documents keep their old `sales_channel_ids` until the product changes or the index is reindexed. Channels set when a product is created are indexed right away.
-- **Rate limits.** When Elasticsearch rejects writes with HTTP 429, the provider reports them as rate limits and Medusa retries with backoff.
+- **Event retries.** Medusa runs each index update once by default, so an update that fails, for example during an outage of Elasticsearch or your embedding service, is lost until the next change or reindex. Set `jobOptions: { attempts: 5, backoff: { type: 'exponential', delay: 1000 } }` in the `@medusajs/medusa/event-bus-redis` options to retry it. This applies to all events, so your other subscribers must be safe to run again.
+- **Rate limits.** When Elasticsearch rejects writes with HTTP 429, the provider reports them as rate limits, and a reindex retries them with backoff. Live updates need event retries, described above.
 - **Facets on numbers.** Medusa allows only `range` facets on numeric and date fields by default. To also get `stats` or `value` facets, list them: `search.float().facetable({ types: ['range', 'stats', 'value'] })`.
 
 ## Provider options
@@ -240,6 +330,7 @@ curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: B
 | --- | --- |
 | `config` | Elasticsearch JavaScript client's connection options, such as `node`, `cloud`, and `auth`. |
 | `index_settings` | Optional Elasticsearch `IndicesIndexSettings` merged into each index. |
+| `embedder` | Async function `(text) => number[]` that turns text into a vector. Needed for fields declared with `embed` and for `vector.query`; see [Vector and hybrid search](#vector-and-hybrid-search). |
 
 On a single-node cluster, set `index_settings: { number_of_replicas: 0 }` to keep indexes green.
 
@@ -261,7 +352,6 @@ In the storefront, replace the old `POST /store/products/search` and `POST /stor
 
 ## Roadmap
 
-- Vector and semantic search.
 - Cursor pagination.
 - Query time locales.
 - OpenSearch support.

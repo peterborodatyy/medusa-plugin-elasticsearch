@@ -128,7 +128,7 @@ type RelatedProductRow = {
   option?: { product_id?: string | null } | null
   products?: ({ id?: string | null } | null)[] | null
 }
-type ProductGraphRow = Record<string, unknown> & {
+export type ProductGraphRow = Record<string, unknown> & {
   id: string
   options?:
     | ({ values?: ({ value?: string | null } | null)[] | null } | null)[]
@@ -283,7 +283,8 @@ export async function resolveProductIds(
 async function transformProducts(
   rows: ProductGraphRow[],
   context: SearchTypes.SearchIngestionContext,
-  currencies: string[]
+  currencies: string[],
+  embedding?: ProductSearchIndexOptions['embedding']
 ) {
   const pricing: Map<string, PricingByProduct> = currencies.length
     ? await loadPricing(
@@ -295,19 +296,49 @@ async function transformProducts(
       )
     : new Map<string, PricingByProduct>()
 
-  return rows.map(({ sales_channels, ...row }) => ({
-    ...row,
-    options: (row.options ?? []).flatMap((option) =>
-      (option?.values ?? [])
-        .map((value) => value?.value)
-        .filter((value): value is string => typeof value === 'string')
-    ),
-    sales_channel_ids: (sales_channels ?? [])
-      .map((channel) => channel?.id)
-      .filter((id): id is string => typeof id === 'string'),
-    ...toProductPricing(currencies, row.id ? pricing.get(row.id) : undefined),
-  }))
+  return rows.map((row) => {
+    const { sales_channels, ...document } = row
+    const text = embedding
+      ? embedding.text
+        ? embedding.text(row)
+        : defaultProductEmbeddingText(row)
+      : undefined
+    return {
+      ...document,
+      ...(embedding && typeof text === 'string' && text.trim()
+        ? { embedding: text }
+        : {}),
+      options: (row.options ?? []).flatMap((option) =>
+        (option?.values ?? [])
+          .map((value) => value?.value)
+          .filter((value): value is string => typeof value === 'string')
+      ),
+      sales_channel_ids: (sales_channels ?? [])
+        .map((channel) => channel?.id)
+        .filter((id): id is string => typeof id === 'string'),
+      ...toProductPricing(currencies, row.id ? pricing.get(row.id) : undefined),
+    }
+  })
 }
+
+const defaultProductEmbeddingText = (row: ProductGraphRow) =>
+  [
+    row.title,
+    row.subtitle,
+    row.description,
+    (row.type as { value?: unknown } | null | undefined)?.value,
+    (row.collection as { title?: unknown } | null | undefined)?.title,
+    ...((row.categories as { name?: unknown }[] | null | undefined) ?? []).map(
+      (category) => category?.name
+    ),
+    ...((row.tags as { value?: unknown }[] | null | undefined) ?? []).map(
+      (tag) => tag?.value
+    ),
+  ]
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join('\n')
 
 export type ProductSearchIndexOptions = {
   name?: string
@@ -316,6 +347,10 @@ export type ProductSearchIndexOptions = {
   events?: string[]
   /** Currency codes to include as calculated, per-currency product price fields. */
   currencies?: string[]
+  embedding?: {
+    dimensions: number
+    text?: (product: ProductGraphRow) => string | null | undefined
+  }
   /** Extra `query.graph` fields to read, e.g. for fields added through `fields`. */
   graph_fields?: string[]
 }
@@ -327,13 +362,21 @@ export function defineProductSearchIndex(
   const fields = search.define({
     ...productFields.schema,
     ...priceFields(currencies),
+    ...(options.embedding
+      ? { embedding: search.vector(options.embedding.dimensions).embed() }
+      : {}),
     ...(options.fields ?? {}),
   })
+  if (options.embedding && options.fields && 'embedding' in options.fields) {
+    throw new Error(
+      'The product index field "embedding" is reserved when embedding is configured.'
+    )
+  }
   const read = [...new Set([...graphFields, ...(options.graph_fields ?? [])])]
   const transform = (
     rows: ProductGraphRow[],
     context: SearchTypes.SearchIngestionContext
-  ) => transformProducts(rows, context, currencies)
+  ) => transformProducts(rows, context, currencies, options.embedding)
   return defineSearchIndex({
     name: options.name ?? 'product',
     entity: 'product',
