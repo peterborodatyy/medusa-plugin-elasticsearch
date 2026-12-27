@@ -28,8 +28,6 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
   const options = input.search_options ?? {}
   if (options.locales?.length)
     fail('Query-time locales are not supported by the Elasticsearch provider')
-  if (options.vector)
-    fail('Vector search is not supported by the Elasticsearch provider')
   if (input.pagination?.cursor)
     fail('Cursor pagination is not supported by the Elasticsearch provider')
   const q = input.q?.trim() ?? ''

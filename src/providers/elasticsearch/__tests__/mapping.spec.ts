@@ -1,5 +1,6 @@
 import type { SearchTypes } from '@medusajs/framework/types'
 import { buildFieldPlan, buildMappings } from '../utils/mapping'
+import { MedusaError } from '@medusajs/framework/utils'
 
 const definition = {
   physical_name: 'p',
@@ -42,5 +43,36 @@ describe('Elasticsearch mapping', () => {
     expect(
       buildFieldPlan(definition.fields).fields.get('nested.name')?.array
     ).toBe(true)
+  })
+
+  it('maps embedded vectors and rejects vector arrays with their dotted path', () => {
+    const embedded = buildMappings({
+      ...definition,
+      fields: { vector: { type: 'vector', dimensions: 4, embed: true } },
+    } as SearchTypes.ResolvedSearchIndexDefinition)
+    expect(embedded.properties?.vector).toMatchObject({
+      type: 'dense_vector',
+      dims: 4,
+    })
+    expect(() =>
+      buildMappings({
+        ...definition,
+        fields: {
+          outer: {
+            type: 'object',
+            array: true,
+            fields: {
+              embedding: { type: 'vector', dimensions: 4, embed: true },
+            },
+          },
+        },
+      } as SearchTypes.ResolvedSearchIndexDefinition)
+    ).toThrow(/outer\.embedding/)
+    expect(() =>
+      buildMappings({
+        ...definition,
+        fields: { embedding: { type: 'vector', dimensions: 4, array: true } },
+      } as SearchTypes.ResolvedSearchIndexDefinition)
+    ).toThrow(MedusaError)
   })
 })

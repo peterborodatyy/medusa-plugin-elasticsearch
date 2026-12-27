@@ -1,6 +1,7 @@
 export {
   defineProductSearchIndex,
   type ProductSearchIndexOptions,
+  type ProductGraphRow,
 } from './products'
 export {
   defineCategorySearchIndex,

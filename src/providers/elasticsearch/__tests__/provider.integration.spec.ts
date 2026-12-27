@@ -674,7 +674,7 @@ describe('Elasticsearch provider integration', () => {
       )
     })
 
-    it('rejects vector, locale, and cursor search options', async () => {
+    it('rejects vector search without a vector field, locales, and cursors', async () => {
       if (!(await ifOnline())) return
       for (const searchOptions of [
         { vector: { value: [0.1, 0.2] } },
@@ -715,5 +715,253 @@ describe('Elasticsearch provider integration', () => {
         wrapElasticsearchError({ statusCode: 429, message: 'x' })
       ).toThrow(expect.objectContaining({ status: 429 }))
     })
+  })
+})
+
+describe('Elasticsearch vector and hybrid search integration', () => {
+  const vectorIndex = `${index}_vector`
+  const concepts = ['cat', 'dog', 'shoe', 'mug']
+  // Counts concept words; a number in the text moves the vector a little.
+  const embedder = jest.fn(async (text: string) => {
+    const shift = Number(text.match(/\d+/)?.[0] ?? 0)
+    return concepts.map(
+      (word, i) =>
+        0.01 + text.split(word).length - 1 + ((shift * (i + 3)) % 7) / 100
+    )
+  })
+  const vectorProvider = new ElasticsearchSearchProviderService(
+    { logger: console as unknown as Logger },
+    { config: { node }, index_settings: { number_of_replicas: 0 }, embedder }
+  )
+  const vectorDefinition = {
+    physical_name: vectorIndex,
+    name: 'vector-integration',
+    primary_key: 'id',
+    definition_hash: `hash-${vectorIndex}`,
+    settings: { typo_tolerance: { enabled: false } },
+    fields: {
+      id: { type: 'keyword', filterable: true },
+      title: { type: 'text', searchable: true, sortable: true },
+      group: { type: 'keyword', facetable: true, filterable: true },
+      embedding: { type: 'vector', dimensions: 4, embed: true },
+    },
+  } as unknown as SearchTypes.ResolvedSearchIndexDefinition
+  // 300 cats crowd the space around "cat"; the few other documents are only
+  // reachable when filters apply before the nearest-neighbour cut.
+  const vectorDocuments: SearchTypes.SearchDocument[] = [
+    ...Array.from({ length: 300 }, (_, i) => ({
+      id: `cat-${String(i).padStart(3, '0')}`,
+      title: `Whiskers ${i}`,
+      group: 'animal',
+      embedding: `cat ${i % 100}`,
+    })),
+    { id: 'dog', title: 'Barker', group: 'pet', embedding: 'dog' },
+    { id: 'shoe', title: 'Sneaker', group: 'wear', embedding: 'shoe' },
+    { id: 'boot', title: 'Boot', group: 'wear', embedding: 'shoe shoe dog' },
+    { id: 'mug', title: 'Cup for a sneaker', group: 'home', embedding: 'mug' },
+    { id: 'blank', title: 'Sneaker laces', group: 'wear', embedding: '  ' },
+  ]
+  const query = (
+    input: Partial<SearchTypes.ProviderSearchQuery> = {}
+  ): SearchTypes.ProviderSearchQuery =>
+    ({
+      index: vectorDefinition,
+      attributes_to_retrieve: ['title', 'group'],
+      ...input,
+    }) as SearchTypes.ProviderSearchQuery
+  const run = (input: Partial<SearchTypes.ProviderSearchQuery>) =>
+    vectorProvider.search(query(input))
+  const ids = (result: SearchTypes.SearchResult) =>
+    result.hits.map((hit) => hit.id)
+  let online = false
+
+  beforeAll(async () => {
+    online = await ifOnline()
+    if (!online) return
+    await vectorProvider.upsertIndex({ index: vectorDefinition })
+    const task = await vectorProvider.upsertDocuments({
+      index: vectorIndex,
+      definition: vectorDefinition,
+      documents: vectorDocuments,
+    })
+    await vectorProvider.waitForTask(task)
+  })
+
+  afterAll(async () => {
+    if (online) await vectorProvider.deleteIndex({ index: vectorIndex })
+  })
+
+  it('embeds each distinct text once when indexing', () => {
+    if (!online) return
+    const calls = embedder.mock.calls.map(([text]) => text)
+    expect(calls).toHaveLength(104)
+    expect(new Set(calls).size).toBe(104)
+  })
+
+  it('finds the nearest documents by text and by vector', async () => {
+    if (!online) return
+    const byText = await run({
+      search_options: { vector: { query: 'shoe' }, include_score: true },
+      pagination: { take: 2 },
+    })
+    expect(ids(byText)).toEqual(['shoe', 'boot'])
+    expect(byText.hits[0].score).toBeGreaterThan(byText.hits[1].score!)
+    expect(byText.hits[0].document).toEqual({ title: 'Sneaker', group: 'wear' })
+    const byVector = await run({
+      search_options: { vector: { field: 'embedding', value: [0, 0, 0, 1] } },
+      pagination: { take: 1 },
+    })
+    expect(ids(byVector)).toEqual(['mug'])
+  })
+
+  it('applies filters before picking the nearest documents', async () => {
+    if (!online) return
+    const result = await run({
+      search_options: { vector: { query: 'cat' } },
+      filters: { group: { $in: ['wear', 'home'] } },
+    })
+    expect(ids(result).sort()).toEqual(['boot', 'mug', 'shoe'])
+    expect(result.metadata.count).toBe(3)
+  })
+
+  it('balances keyword and vector rankings with semantic_ratio', async () => {
+    if (!online) return
+    const ranked = async (semantic_ratio?: number) =>
+      ids(
+        await run({
+          q: 'sneaker',
+          filters: { group: { $ne: 'animal' } },
+          search_options: { vector: { query: 'dog', semantic_ratio } },
+        })
+      )
+    // "boot" only matches by meaning, "blank" only by keyword.
+    const order = async (ratio: number) =>
+      (await ranked(ratio)).filter((id) => id === 'boot' || id === 'blank')
+    expect(await order(0.9)).toEqual(['boot', 'blank'])
+    expect(await order(0.1)).toEqual(['blank', 'boot'])
+    expect(await ranked()).toEqual(await ranked(0.5))
+    expect(await ranked(0)).toEqual(
+      ids(await run({ q: 'sneaker', filters: { group: { $ne: 'animal' } } }))
+    )
+    // Without a text query there is nothing to balance.
+    const options = { vector: { query: 'dog', semantic_ratio: 0.2 } }
+    const noText = await run({
+      search_options: { ...options, distinct: 'group', min_score: 0.7 },
+    })
+    expect(ids(noText)).toEqual(['dog', 'boot'])
+  })
+
+  it('finds documents without a vector by keyword only', async () => {
+    if (!online) return
+    const hybrid = await run({
+      q: 'laces',
+      search_options: { vector: { query: 'mug' }, highlight: true },
+      pagination: { take: 5 },
+    })
+    expect(ids(hybrid).slice(0, 2).sort()).toEqual(['blank', 'mug'])
+    const blank = hybrid.hits.find((hit) => hit.id === 'blank')
+    expect(blank?.highlights?.title).toEqual(['Sneaker <em>laces</em>'])
+    const vector = await run({
+      search_options: { vector: { query: 'mug' } },
+      filters: { group: 'wear' },
+    })
+    expect(ids(vector)).not.toContain('blank')
+  })
+
+  it('counts and facets every match, not only the candidates', async () => {
+    if (!online) return
+    const groups = (result: SearchTypes.SearchResult) =>
+      Object.fromEntries(
+        (
+          result.facets?.group as Extract<
+            SearchTypes.SearchFacetResult,
+            { type: 'value' }
+          >
+        ).values.map(({ value, count }) => [value, count])
+      )
+    const vector = await run({
+      search_options: { vector: { query: 'cat' }, facets: ['group'] },
+      pagination: { take: 1 },
+    })
+    expect(vector.metadata.count).toBe(304)
+    expect(groups(vector)).toEqual({ animal: 300, wear: 2, home: 1, pet: 1 })
+    const facetsOnly = await run({
+      q: 'sneaker',
+      search_options: { vector: { query: 'cat' }, facets: ['group'] },
+      pagination: { take: 0 },
+    })
+    expect(facetsOnly.hits).toEqual([])
+    expect(facetsOnly.metadata.count).toBe(305)
+    expect(groups(facetsOnly).wear).toBe(3)
+    const uncounted = await run({
+      search_options: { vector: { query: 'cat' }, count: 'none' },
+      pagination: { take: 0 },
+    })
+    expect(uncounted.metadata).toMatchObject({
+      count: null,
+      processing_time_ms: 0,
+    })
+  })
+
+  it.each([undefined, 'sneaker'])(
+    'returns one hit per distinct value (q: %s)',
+    async (q) => {
+      if (!online) return
+      const result = await run({
+        q,
+        search_options: { vector: { query: 'shoe' }, distinct: 'group' },
+        filters: { group: { $ne: 'animal' } },
+      })
+      expect(result.hits.map((hit) => hit.document.group).sort()).toEqual([
+        'home',
+        'pet',
+        'wear',
+      ])
+      expect(result.metadata.count).toBe(3)
+    }
+  )
+
+  it.each([undefined, 'whiskers'])(
+    'pages without repeating or skipping hits (q: %s)',
+    async (q) => {
+      if (!online) return
+      const seen: string[] = []
+      for (let skip = 0; skip < 50; skip += 10)
+        seen.push(
+          ...ids(
+            await run({
+              q,
+              search_options: { vector: { query: 'cat' } },
+              pagination: { skip, take: 10 },
+            })
+          )
+        )
+      const whole = await run({
+        q,
+        search_options: { vector: { query: 'cat' } },
+        pagination: { take: 50 },
+      })
+      expect(new Set(seen).size).toBe(50)
+      expect(seen).toEqual(ids(whole))
+    }
+  )
+
+  it('answers mixed batches like single searches, embedding a query once', async () => {
+    if (!online) return
+    const inputs = [
+      query({ q: 'sneaker' }),
+      query({ search_options: { vector: { query: 'shoe' } } }),
+      query({ q: 'sneaker', search_options: { vector: { query: 'shoe' } } }),
+    ]
+    const single = await Promise.all(
+      inputs.map((input) => vectorProvider.search(input))
+    )
+    embedder.mockClear()
+    const many = await vectorProvider.searchMany(inputs)
+    expect(many.map(ids)).toEqual(single.map(ids))
+    expect(many.map((result) => result.metadata.count)).toEqual(
+      single.map((result) => result.metadata.count)
+    )
+    expect(embedder).toHaveBeenCalledTimes(1)
   })
 })

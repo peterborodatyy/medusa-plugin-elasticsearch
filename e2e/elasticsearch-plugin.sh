@@ -166,6 +166,34 @@ BATCH=$(store_search "$PK" '{"queries":[{"entity":"product","filters":{"handle":
 check 'batched request returns product and collection results' \
   "$(jq -r '[.results[0].metadata.count,.results[1].metadata.count] | join(",")' <<<"$BATCH")" '1,1'
 
+echo "== Vector and hybrid search"
+check 'mapping declares an eight-dimensional dense vector' \
+  "$(curl -s "$ES/$PRODUCT_INDEX/_mapping" | jq -r --arg index "$PRODUCT_INDEX" '.[$index].mappings.properties.embedding | [.type,.dims] | join(",")')" 'dense_vector,8'
+VECTOR=$(store_search "$PK" '{"entity":"product","search_options":{"vector":{"field":"embedding","query":"carryall"}},"pagination":{"take":5}}')
+check 'vector synonym finds Utility Tote first' \
+  "$(jq -r '.results[0].hits[0].document.handle' <<<"$VECTOR")" utility-tote
+check 'vector query does not return the embedding' \
+  "$(jq -r '.results[0].hits[0].document | has("embedding")' <<<"$VECTOR")" false
+check 'plain text query has no carryall matches' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"carryall"}}' | total)" 0
+HYBRID=$(store_search "$PK" '{"entity":"product","filters":{"q":"tote"},"search_options":{"vector":{"field":"embedding","query":"carryall","semantic_ratio":0.5}},"pagination":{"take":5}}')
+check 'hybrid search returns results and ranks the matching tote first' \
+  "$(jq -r '.results[0].hits[0].document.handle' <<<"$HYBRID")" utility-tote
+check 'filter combines with vector search' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"categories.name":"Accessories"},"search_options":{"vector":{"field":"embedding","query":"carryall"}}}' | jq -r '[.results[0].hits[].document.categories[].name] | length > 0 and all(. == "Accessories")')" true
+VECTOR_FACET=$(store_search "$PK" '{"entity":"product","search_options":{"vector":{"field":"embedding","query":"carryall"},"facets":["categories.name"]}}')
+check 'vector search reports count and facets' \
+  "$(jq -r --argjson n "$PUBLISHED" '(.results[0].metadata.count == $n) and ([.results[0].facets["categories.name"].values[].count] | add == $n)' <<<"$VECTOR_FACET")" true
+check 'precomputed vector value finds Utility Tote first' \
+  "$(store_search "$PK" '{"entity":"product","search_options":{"vector":{"field":"embedding","value":[0.01,0.01,0.01,0.01,1.01,0.01,1.01,0.01]}}}' | jq -r '.results[0].hits[0].document.handle')" utility-tote
+check 'vector search rejects title ordering' \
+  "$(store_status "$PK" '{"entity":"product","search_options":{"vector":{"field":"embedding","query":"carryall"}},"pagination":{"order":{"title":"ASC"}}}')" 400
+check 'vector search rejects a vector with the wrong dimensions' \
+  "$(store_status "$PK" '{"entity":"product","search_options":{"vector":{"field":"embedding","value":[0.1,0.2]}}}')" 400
+VECTOR_BATCH=$(store_search "$PK" '{"queries":[{"entity":"product","filters":{"q":"hoodie"}},{"entity":"product","search_options":{"vector":{"field":"embedding","query":"carryall"}}}]}')
+check 'batch supports keyword and vector queries' \
+  "$(jq -r '[.results[0].metadata.count > 0,.results[1].hits[0].document.handle == "utility-tote"] | all' <<<"$VECTOR_BATCH")" true
+
 echo "== Draft visibility and sales channel scoping"
 SC_B=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Channel B"}' | jq -r .sales_channel.id)
 KEY=$(admin -X POST "$MEDUSA/admin/api-keys" -d '{"title":"E2E key B","type":"publishable"}')
@@ -216,6 +244,17 @@ wait_for 'variant SKU update reaches product document' 1 bash -c "curl -s \"$ES/
 # _doc reads are realtime; search sees the write after the next refresh.
 wait_for 'updated variant SKU is searchable' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product\",\"filters\":{\"q\":\"E2E-SYNC-SKU-001\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
 admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d "{\"sku\":\"$OLD_SKU\"}" >/dev/null
+
+# Only a product about both a hoodie and a bag scores this high.
+close_to_both() {
+  store_search "$PK" '{"entity":"product","search_options":{"vector":{"query":"hoodie carryall"},"min_score":0.87}}' \
+    | jq -r '[.results[0].hits[].document.handle] | join(",")'
+}
+check 'no product is close to both meanings yet' "$(close_to_both)" ''
+OLD_DESCRIPTION=$(jq '._source.description' <<<"$SYNC_DOC")
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID" -d '{"description":"Folds into a carryall"}' >/dev/null
+wait_for 'description update reaches the product vector' classic-hoodie close_to_both
+admin -X POST "$MEDUSA/admin/products/$SYNC_ID" -d "{\"description\":$OLD_DESCRIPTION}" >/dev/null
 
 OLD_PRICE=$(admin "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID?fields=prices.amount,prices.currency_code" | jq -r '.variant.prices[] | select(.currency_code == "usd") | .amount')
 admin -X POST "$MEDUSA/admin/products/$SYNC_ID/variants/$VARIANT_ID" -d '{"prices":[{"amount":1,"currency_code":"usd"}]}' >/dev/null
