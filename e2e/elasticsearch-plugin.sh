@@ -157,6 +157,20 @@ check 'variant SKU is searchable' \
 PAGES=$(store_search "$PK" '{"entity":"product","pagination":{"skip":1,"take":2}}')
 check 'pagination returns requested page size' "$(jq -r '.results[0].hits | length' <<<"$PAGES")" 2
 check 'pagination preserves total count' "$(jq -r '.results[0].metadata.count' <<<"$PAGES")" "$PUBLISHED"
+CURSOR_PAGE=$(store_search "$PK" '{"entity":"product","pagination":{"take":5}}')
+CURSOR=$(jq -r '.results[0].metadata.next_cursor // empty' <<<"$CURSOR_PAGE")
+FIRST_CURSOR=$CURSOR
+CURSOR_IDS=$(jq -r '.results[0].hits[].id' <<<"$CURSOR_PAGE")
+while [ -n "$CURSOR" ]; do
+  CURSOR_BODY=$(jq -nc --arg cursor "$CURSOR" '{entity:"product",pagination:{take:5,cursor:$cursor}}')
+  CURSOR_PAGE=$(store_search "$PK" "$CURSOR_BODY")
+  CURSOR_IDS=$(printf '%s\n%s' "$CURSOR_IDS" "$(jq -r '.results[0].hits[].id' <<<"$CURSOR_PAGE")")
+  CURSOR=$(jq -r '.results[0].metadata.next_cursor // empty' <<<"$CURSOR_PAGE")
+done
+check 'cursor pagination returns the full product count' "$(printf '%s\n' "$CURSOR_IDS" | sed '/^$/d' | wc -l | tr -d ' ')" "$PUBLISHED"
+check 'cursor pagination returns every product once' "$(printf '%s\n' "$CURSOR_IDS" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')" "$PUBLISHED"
+check 'skip with cursor is rejected' "$(store_status "$PK" "{\"entity\":\"product\",\"pagination\":{\"skip\":1,\"take\":5,\"cursor\":\"$FIRST_CURSOR\"}}")" 400
+check 'invalid cursor is rejected' "$(store_status "$PK" '{"entity":"product","pagination":{"take":5,"cursor":"garbage"}}')" 400
 
 echo "== Provider routing and batched search"
 wait_for 'seeded Postgres collection index is ready' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Summer\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"

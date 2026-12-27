@@ -1,13 +1,13 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import type { estypes } from '@elastic/elasticsearch'
+import { MAX_WINDOW, planPage, type Page } from './cursor'
 import { validateVector } from './embeddings'
 import { wrapElasticsearchError } from './errors'
 import { mapFacetResults } from './facets'
 import { fuseRanks, type RankedHit } from './fusion'
-import { localizeHit } from './locales'
 import { buildFieldPlan, type FieldPlan, type PlannedField } from './mapping'
-import { buildSearchBody } from './query'
+import { buildSearchBody, overridesOrder } from './query'
 import { mapSearchResult } from './results'
 
 type Document = Record<string, unknown>
@@ -28,9 +28,6 @@ export type EmbedQuery = (
   field: PlannedField
 ) => Promise<number[]>
 
-// Elasticsearch's default `max_result_window`, and its limit for `k`.
-const MAX_WINDOW = 10000
-
 const fail = (message: string): never => {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, message)
 }
@@ -49,11 +46,11 @@ export async function planSearch(
 }
 
 function planKeywordSearch(input: SearchTypes.ProviderSearchQuery): SearchPlan {
-  const { body, facets, count } = buildSearchBody(input)
+  const { body, facets, count, page } = buildSearchBody(input)
   return {
     bodies: [body],
     toResult: ([response]) =>
-      mapSearchResult(unwrap(response), input, facets, count),
+      mapSearchResult(unwrap(response), input, facets, count, page),
   }
 }
 
@@ -68,8 +65,8 @@ async function planVectorSearch(
   const plan = buildFieldPlan(input.index.fields, input.index.primary_key)
   const field = resolveVectorField(vector, plan)
   const hybrid = Boolean(input.q?.trim()) && ratio < 1
-  const skip = input.pagination?.skip ?? 0
-  const take = input.pagination?.take ?? 20
+  const page = planPage(input)
+  const { position, take, size } = page
   const order = input.pagination?.order ?? {}
   const otherOrder = Object.keys(order).filter((key) => key !== '_score')
   // Only the nearest candidates are fetched, so sorting them by another field
@@ -78,7 +75,7 @@ async function planVectorSearch(
     fail(
       `Vector search results can only be ordered by "_score" (got "${otherOrder.join('", "')}")`
     )
-  if (skip + take > MAX_WINDOW)
+  if (position + take > MAX_WINDOW)
     fail(`Vector search cannot page past ${MAX_WINDOW} results`)
 
   // The keyword builder also validates and compiles everything both kinds of
@@ -86,6 +83,7 @@ async function planVectorSearch(
   const { body, facets, count } = buildSearchBody({
     ...input,
     q: hybrid ? input.q : undefined,
+    pagination: { ...input.pagination, cursor: undefined },
     search_options: { ...options, provider_options: undefined },
   })
   const filter = (body.query?.bool?.filter ?? []) as Query[]
@@ -96,7 +94,7 @@ async function planVectorSearch(
     const queryVector = vector.value
       ? validateVector(vector.value, field)
       : await embedQuery(vector.query!, field)
-    const window = candidateWindow(skip + take)
+    const window = candidateWindow(position + take)
     const knn: Query = {
       knn: {
         field: field.path,
@@ -129,12 +127,12 @@ async function planVectorSearch(
     } else
       bodies.push({
         query: knn,
-        from: skip,
-        size: take,
+        from: position,
+        size,
         track_total_hits: false,
         _source: body._source,
         ...(body.min_score === undefined ? {} : { min_score: body.min_score }),
-        ...(body.sort ? { sort: body.sort } : {}),
+        ...(overridesOrder(overrides) ? {} : { sort: body.sort }),
         ...(body.collapse ? { collapse: body.collapse } : {}),
         ...overrides,
       })
@@ -174,24 +172,27 @@ async function planVectorSearch(
     toResult: (items) => {
       const responses = items.map(unwrap)
       const totals = counted ? responses.pop() : undefined
-      const base = mapSearchResult(
+      const hits = !take
+        ? []
+        : hybrid
+          ? hybridHits(responses, input, ratio, distinct, page)
+          : responses[0].hits.hits
+      const result = mapSearchResult(
         {
           took: Math.max(0, ...items.map((item) => unwrap(item).took ?? 0)),
           hits: {
             total: totals?.hits?.total,
-            hits: hybrid ? [] : (responses[0]?.hits?.hits ?? []),
+            hits,
           },
           aggregations: totals?.aggregations,
         } as Response,
         input,
         [],
-        count
+        count,
+        page
       )
       return {
-        ...base,
-        ...(hybrid && take > 0
-          ? { hits: hybridHits(responses, input, ratio, distinct) }
-          : {}),
+        ...result,
         ...(facets.length
           ? { facets: mapFacetResults(facets, totals?.aggregations) }
           : {}),
@@ -204,11 +205,9 @@ function hybridHits(
   [keyword, vector]: Response[],
   input: SearchTypes.ProviderSearchQuery,
   ratio: number,
-  distinct: string | undefined
-): SearchTypes.SearchResult['hits'] {
-  const options = input.search_options ?? {}
-  const skip = input.pagination?.skip ?? 0
-  const take = input.pagination?.take ?? 20
+  distinct: string | undefined,
+  { position, size }: Page
+): RankedHit['hit'][] {
   let ranked: RankedHit[] = fuseRanks(
     keyword.hits.hits,
     vector.hits.hits,
@@ -224,19 +223,13 @@ function hybridHits(
       return true
     })
   }
-  const minScore = options.min_score
+  const minScore = input.search_options?.min_score
   if (minScore !== undefined)
     ranked = ranked.filter(({ score }) => score >= minScore)
   if (input.pagination?.order?._score === 'ASC') ranked.reverse()
-  return ranked.slice(skip, skip + take).map(({ hit, score }) => {
-    const { document, highlight } = localizeHit(hit, input)
-    return {
-      id: hit._id as string,
-      document,
-      ...(options.include_score ? { score } : {}),
-      ...(highlight ? { highlights: highlight } : {}),
-    }
-  })
+  return ranked
+    .slice(position, position + size)
+    .map(({ hit, score }) => ({ ...hit, _score: score }))
 }
 
 /**

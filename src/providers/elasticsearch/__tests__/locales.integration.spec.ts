@@ -200,6 +200,26 @@ describe('Elasticsearch search by locale', () => {
     ])
   })
 
+  online('pages through a locale with a cursor', async () => {
+    const page = (cursor?: string, locale = 'de-DE') =>
+      search(undefined, [locale], {
+        pagination: { take: 1, cursor, order: { title: 'ASC' } },
+      })
+    const titles: unknown[] = []
+    let cursor: string | undefined
+    do {
+      const { hits, metadata } = await page(cursor)
+      titles.push(...hits.map((hit) => hit.document?.title))
+      cursor = metadata.next_cursor
+    } while (cursor)
+    expect(titles).toEqual(['Becher', 'Rote Schuhe für Herren', 'Zimmerlampe'])
+
+    const { metadata } = await page()
+    await expect(page(metadata.next_cursor, 'fr-FR')).rejects.toMatchObject({
+      type: MedusaError.Types.INVALID_DATA,
+    })
+  })
+
   online('works with vector and hybrid search', async () => {
     for (const q of [undefined, 'Becher']) {
       const { hits } = await search(q, ['de-DE'], {

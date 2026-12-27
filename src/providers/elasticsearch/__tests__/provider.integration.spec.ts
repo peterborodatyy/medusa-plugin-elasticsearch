@@ -190,6 +190,8 @@ async function ifOnline() {
   return true
 }
 
+afterAll(() => client.close())
+
 describe('Elasticsearch provider integration', () => {
   beforeAll(async () => {
     try {
@@ -219,7 +221,6 @@ describe('Elasticsearch provider integration', () => {
         /* Index may already have been deleted. */
       }
     }
-    await client.close()
   }, 30000)
 
   describe('index lifecycle and listing', () => {
@@ -685,9 +686,9 @@ describe('Elasticsearch provider integration', () => {
         ).rejects.toMatchObject({ type: MedusaError.Types.NOT_ALLOWED })
       }
       await expect(
-        search({ pagination: { cursor: 'opaque' } })
+        search({ pagination: { cursor: 'garbage' } })
       ).rejects.toMatchObject({
-        type: MedusaError.Types.NOT_ALLOWED,
+        type: MedusaError.Types.INVALID_DATA,
       })
     })
   })
@@ -964,4 +965,219 @@ describe('Elasticsearch vector and hybrid search integration', () => {
     )
     expect(embedder).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('cursor pagination integration', () => {
+  const cursorIndex = `${index}_cursor`
+  const cursorDefinition = {
+    physical_name: cursorIndex,
+    name: 'cursor-integration',
+    primary_key: 'id',
+    definition_hash: `hash-${cursorIndex}`,
+    settings: {},
+    fields: {
+      // Not sortable, like the primary keys of the product and category index.
+      id: { type: 'keyword', filterable: true },
+      title: { type: 'text', searchable: true, sortable: true },
+      created_at: { type: 'date', sortable: true },
+      rank: { type: 'integer', sortable: true },
+      price: { type: 'float', sortable: true },
+      group: { type: 'keyword', filterable: true, facetable: true },
+      embedding: { type: 'vector', dimensions: 2 },
+    },
+  } as unknown as SearchTypes.ResolvedSearchIndexDefinition
+  const cursorDocuments = Array.from({ length: 25 }, (_, i) => ({
+    id: `cursor-${String(i).padStart(2, '0')}`,
+    ...(i % 7 === 0 ? {} : { title: `Title ${i % 4}` }),
+    ...(i % 6 === 0
+      ? {}
+      : { created_at: `2024-01-${String((i % 20) + 1).padStart(2, '0')}` }),
+    ...(i % 5 === 0 ? {} : { rank: i % 3 }),
+    ...(i % 4 === 0 ? {} : { price: i % 2 ? 1.5 : 2.5 }),
+    group: `group-${i % 8}`,
+    embedding: i % 2 ? [1, 0] : [0, 1],
+  })) as SearchTypes.SearchDocument[]
+  let online = false
+
+  const run = (rest: Partial<SearchTypes.ProviderSearchQuery> = {}) =>
+    provider.search({
+      index: cursorDefinition,
+      attributes_to_retrieve: ['id', 'title'],
+      pagination: { take: 100 },
+      ...rest,
+    } as SearchTypes.ProviderSearchQuery)
+
+  const walk = async (rest: Partial<SearchTypes.ProviderSearchQuery>) => {
+    const ids: string[] = []
+    let cursor: string | undefined
+    do {
+      const result = await run({
+        ...rest,
+        pagination: { ...(rest.pagination ?? {}), take: 4, cursor },
+      })
+      ids.push(...result.hits.map((hit) => hit.id))
+      cursor = result.metadata.next_cursor
+    } while (cursor)
+    return ids
+  }
+
+  beforeAll(async () => {
+    if (!(await ifOnline())) return
+    online = true
+    await provider.upsertIndex({ index: cursorDefinition })
+    const task = await provider.upsertDocuments({
+      index: cursorIndex,
+      definition: cursorDefinition,
+      documents: cursorDocuments,
+    })
+    await provider.waitForTask(task)
+  }, 30000)
+
+  afterAll(async () => {
+    if (online) await client.indices.delete({ index: cursorIndex })
+  }, 30000)
+
+  it.each([
+    ['default relevance', {}],
+    ['date ascending', { pagination: { order: { created_at: 'ASC' } } }],
+    ['date descending', { pagination: { order: { created_at: 'DESC' } } }],
+    ['integer ascending', { pagination: { order: { rank: 'ASC' } } }],
+    ['integer descending', { pagination: { order: { rank: 'DESC' } } }],
+    ['float ascending', { pagination: { order: { price: 'ASC' } } }],
+    ['float descending', { pagination: { order: { price: 'DESC' } } }],
+    ['title ascending', { pagination: { order: { title: 'ASC' } } }],
+    ['title descending', { pagination: { order: { title: 'DESC' } } }],
+    [
+      'two field order',
+      { pagination: { order: { rank: 'ASC', title: 'DESC' } } },
+    ],
+    ['distinct', { search_options: { distinct: 'group' } }],
+    [
+      'vector',
+      { search_options: { vector: { field: 'embedding', value: [1, 0] } } },
+    ],
+    [
+      'hybrid',
+      {
+        q: 'Title',
+        search_options: {
+          vector: { field: 'embedding', value: [1, 0], semantic_ratio: 0.5 },
+        },
+      },
+    ],
+  ] as [string, Partial<SearchTypes.ProviderSearchQuery>][])(
+    '%s pages without gaps or repeats',
+    async (_, rest) => {
+      if (!online) return
+      const whole = await run({
+        ...rest,
+        pagination: { ...rest.pagination, take: 100 },
+      })
+      expect(whole.metadata.next_cursor).toBeUndefined()
+      const paged = await walk(rest)
+      expect(paged).toEqual(whole.hits.map((hit) => hit.id))
+      expect(new Set(paged).size).toBe(paged.length)
+      expect(paged.length).toBeGreaterThan(4)
+    }
+  )
+
+  it('continues from a skipped page and reports the position', async () => {
+    if (!online) return
+    const order = { title: 'ASC' } as const
+    const all = (await run({ pagination: { take: 100, order } })).hits
+    const skipped = await run({ pagination: { skip: 8, take: 4, order } })
+    expect(skipped.hits).toEqual(all.slice(8, 12))
+    const next = await run({
+      pagination: { take: 4, order, cursor: skipped.metadata.next_cursor },
+    })
+    expect(next.hits).toEqual(all.slice(12, 16))
+    expect(next.metadata).toMatchObject({ skip: 12, take: 4, count: 25 })
+  })
+
+  it('keeps counts, facets and searchMany working with a cursor', async () => {
+    if (!online) return
+    const first = await run({ pagination: { take: 4 } })
+    const cursor = first.metadata.next_cursor
+    const query = (take: number) =>
+      ({
+        index: cursorDefinition,
+        attributes_to_retrieve: ['id'],
+        pagination: { skip: 0, take, cursor },
+        search_options: { facets: ['group'] },
+      }) as unknown as SearchTypes.ProviderSearchQuery
+    const [page, facetsOnly] = await provider.searchMany([query(4), query(0)])
+    expect(page.hits).toHaveLength(4)
+    expect(facetsOnly.hits).toHaveLength(0)
+    expect(facetsOnly.metadata.next_cursor).toBeUndefined()
+    expect(facetsOnly.metadata.count).toBe(25)
+    expect(facetsOnly.facets).toEqual(page.facets)
+  })
+
+  it('pages past 10,000 results with search_after', async () => {
+    if (!online) return
+    const largeIndex = `${cursorIndex}_large`
+    const largeDefinition = {
+      ...cursorDefinition,
+      physical_name: largeIndex,
+      fields: { id: { type: 'keyword', filterable: true } },
+    } as unknown as SearchTypes.ResolvedSearchIndexDefinition
+    await provider.upsertIndex({ index: largeDefinition })
+    try {
+      for (let start = 0; start < 10050; start += 1000) {
+        const documents = Array.from(
+          { length: Math.min(1000, 10050 - start) },
+          (_, offset) => ({
+            id: `large-${String(start + offset).padStart(5, '0')}`,
+          })
+        ) as SearchTypes.SearchDocument[]
+        const task = await provider.upsertDocuments({
+          index: largeIndex,
+          definition: largeDefinition,
+          documents,
+        })
+        await provider.waitForTask(task)
+      }
+      const ids: string[] = []
+      let cursor: string | undefined
+      do {
+        const result = await provider.search({
+          index: largeDefinition,
+          attributes_to_retrieve: ['id'],
+          pagination: { take: 1000, cursor },
+        } as SearchTypes.ProviderSearchQuery)
+        ids.push(...result.hits.map((hit) => hit.id))
+        cursor = result.metadata.next_cursor
+      } while (cursor)
+      expect(ids).toHaveLength(10050)
+      expect(new Set(ids).size).toBe(10050)
+
+      // The last page that `skip` can reach still works, and leads on.
+      const page = (
+        pagination: SearchTypes.SearchPagination,
+        distinct?: string
+      ) =>
+        provider.search({
+          index: largeDefinition,
+          attributes_to_retrieve: ['id'],
+          pagination,
+          search_options: { distinct },
+        } as SearchTypes.ProviderSearchQuery)
+      const last = await page({ skip: 9990, take: 10 })
+      expect(last.hits.map((hit) => hit.id)).toEqual(ids.slice(9990, 10000))
+      const beyond = await page({
+        take: 10,
+        cursor: last.metadata.next_cursor,
+      })
+      expect(beyond.hits.map((hit) => hit.id)).toEqual(ids.slice(10000, 10010))
+
+      // Distinct results are paged by offset, which ends there.
+      const distinct = await page({ skip: 9990, take: 10 }, 'id')
+      expect(distinct.hits).toHaveLength(10)
+      await expect(
+        page({ take: 10, cursor: distinct.metadata.next_cursor }, 'id')
+      ).rejects.toMatchObject({ type: MedusaError.Types.NOT_ALLOWED })
+    } finally {
+      await client.indices.delete({ index: largeIndex })
+    }
+  }, 120000)
 })

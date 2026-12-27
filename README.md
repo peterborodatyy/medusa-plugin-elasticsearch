@@ -27,8 +27,8 @@ Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa
 - `all`, `any`, and `last` match strategies.
 - Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
 - Sorting, value/range/stats facets, highlighting, distinct values, minimum score, and scores.
+- Cursor pagination, also past 10,000 results.
 - Elasticsearch index settings and mappings customization.
-- **Not supported yet:** cursor pagination.
 
 ## Prerequisites
 
@@ -208,6 +208,32 @@ The response contains a `results` array. Each result has `hits`, `facets` when r
 ```
 
 Product searches are scoped by Medusa to published products and the sales channels attached to the request's publishable key, provided the index declares the corresponding filterable fields.
+
+### Cursor pagination
+
+While there are more results, a response has a `metadata.next_cursor`. Send it back as `pagination.cursor` to get the next page:
+
+```ts
+let cursor: string | undefined
+const products = []
+
+do {
+  const { results } = await sdk.client.fetch('/store/search', {
+    method: 'POST',
+    body: {
+      entity: 'product',
+      filters: { q: 'hoodie' },
+      pagination: { take: 20, ...(cursor ? { cursor } : {}) },
+    },
+  })
+  products.push(...results[0].hits)
+  cursor = results[0].metadata.next_cursor
+} while (cursor)
+```
+
+- Keep `q`, `order`, `distinct`, `locales` and the filters the same on every page. A cursor that belongs to another `q`, `order`, `distinct` or `locales` is rejected, and so is a cursor together with `skip`.
+- A cursor can page past Elasticsearch's limit of 10,000 results, which `skip` cannot. Searches with `distinct` or a vector, and those that override the sort through `provider_options`, still end there.
+- New and changed products do not shift the pages of a search ordered by a field that stays the same. Relevance scores can change slightly while the index is being updated.
 
 ## Vector and hybrid search
 
