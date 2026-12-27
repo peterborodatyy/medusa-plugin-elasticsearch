@@ -3,6 +3,11 @@ import type { SearchTypes } from '@medusajs/framework/types'
 import type { estypes } from '@elastic/elasticsearch'
 import { buildFacetAggregations, normalizeFacets } from './facets'
 import { compileFilters } from './filters'
+import {
+  declaredLocales,
+  localizedPaths,
+  requestedLocalePaths,
+} from './locales'
 import { buildFieldPlan, type PlannedField } from './mapping'
 
 const SEARCH_SCORE_KEY = '_score'
@@ -26,12 +31,18 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
   const index = input.index
   const plan = buildFieldPlan(index.fields, index.primary_key)
   const options = input.search_options ?? {}
-  if (options.locales?.length)
-    fail('Query-time locales are not supported by the Elasticsearch provider')
+  const localePaths = requestedLocalePaths(input)
+  const localize = (path: string) => localizedPaths(path, localePaths, plan)
   if (input.pagination?.cursor)
     fail('Cursor pagination is not supported by the Elasticsearch provider')
   const q = input.q?.trim() ?? ''
-  const searchable = [...plan.fields.values()].filter((f) => f.field.searchable)
+  const translatedCopies = Object.values(declaredLocales(index))
+  const searchable = [...plan.fields.values()].filter(
+    (f) =>
+      f.field.searchable &&
+      // Translations are only searched when a query asks for their locale.
+      !translatedCopies.some((path) => f.path.startsWith(`${path}.`))
+  )
   for (const name of options.attributes_to_search_on ?? []) {
     if (!plan.fields.get(name)?.field.searchable)
       fail(`Field "${name}" is not searchable`)
@@ -42,13 +53,16 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
           options.attributes_to_search_on?.includes(f.path)
         )
       : searchable
-  ).map(weighted)
+  )
+    .flatMap((f) => localize(f.path))
+    .map((path) => weighted(plan.fields.get(path)!))
   const typo = index.settings?.typo_tolerance
   const fuzzyEnabled =
     typo?.enabled !== false && options.typo_tolerance !== false
   const fuzziness = `AUTO:${typo?.min_word_size_for_one_typo ?? 5},${typo?.min_word_size_for_two_typos ?? 9}`
+  const exactPaths = (typo?.disabled_on_attributes ?? []).flatMap(localize)
   const exactFields = fields.filter((f: string) =>
-    (typo?.disabled_on_attributes ?? []).includes(f.split('^')[0])
+    exactPaths.includes(f.split('^')[0])
   )
   const fuzzyFields = fields.filter((f: string) => !exactFields.includes(f))
   let textClause: estypes.QueryDslQueryContainer = { match_all: {} }
@@ -64,6 +78,11 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
           query: text,
           fields: fs,
           operator: 'and',
+          // Language analyzers drop words such as "the". Every term has to
+          // match, so a dropped one must not rule out all documents.
+          ...(localePaths.length && strategy !== 'any'
+            ? { zero_terms_query: 'all' }
+            : {}),
           ...(fuzzyEnabled ? { fuzziness } : {}),
           ...extra,
         },
@@ -121,7 +140,14 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
   const body: estypes.SearchRequest = {
     query,
     _source: input.attributes_to_retrieve.length
-      ? input.attributes_to_retrieve
+      ? [
+          ...input.attributes_to_retrieve,
+          ...localePaths
+            .slice(0, 1)
+            .flatMap((locale) =>
+              input.attributes_to_retrieve.map((path) => `${locale}.${path}`)
+            ),
+        ]
       : false,
     from: input.pagination?.skip ?? 0,
     size: input.pagination?.take ?? 20,
@@ -139,7 +165,12 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
         return { _score: { order: direction.toLowerCase() as 'asc' | 'desc' } }
       const planned = plan.fields.get(field)
       if (!planned?.field.sortable) fail(`Field "${field}" is not sortable`)
-      return { [planned!.target]: direction.toLowerCase() as 'asc' | 'desc' }
+      const [path] = localize(field)
+      return {
+        [plan.fields.get(path)!.target]: direction.toLowerCase() as
+          | 'asc'
+          | 'desc',
+      }
     })
   const distinct = options.distinct ?? index.settings?.distinct_attribute
   if (distinct) {
@@ -163,7 +194,7 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
       options.highlight === true ? { fields: [] } : options.highlight
     const snippet = highlight.snippet
     const highlightFields: string[] = highlight.fields?.length
-      ? highlight.fields
+      ? highlight.fields.flatMap(localize)
       : fields.map((f) => f.split('^')[0])
     body.highlight = {
       fields: Object.fromEntries(

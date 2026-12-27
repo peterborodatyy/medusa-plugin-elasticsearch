@@ -678,7 +678,7 @@ describe('Elasticsearch provider integration', () => {
       if (!(await ifOnline())) return
       for (const searchOptions of [
         { vector: { value: [0.1, 0.2] } },
-        { locales: ['en'] },
+        { locales: ['en'] }, // This index declares no locales.
       ]) {
         await expect(
           search({ q: 'blue', search_options: searchOptions })

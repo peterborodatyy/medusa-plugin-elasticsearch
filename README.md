@@ -28,7 +28,7 @@ Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa
 - Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
 - Sorting, value/range/stats facets, highlighting, distinct values, minimum score, and scores.
 - Elasticsearch index settings and mappings customization.
-- **Not supported yet:** cursor pagination and query time locales.
+- **Not supported yet:** cursor pagination.
 
 ## Prerequisites
 
@@ -297,6 +297,42 @@ Hybrid search, with a keyword query in `filters.q`:
 - **Changing the model.** If the number of dimensions changes, run `db:migrate`, and the next start rebuilds the index. If it stays the same, reindex.
 - **Ranking precision.** Elasticsearch compares compressed vectors by default, so on some versions (9.0.0 in our tests) products with nearly equal scores can swap places.
 
+## Search by locale
+
+If your store uses Medusa's [Translation Module](https://docs.medusajs.com/resources/commerce-modules/translation), the product and category indexes can hold the translations too. A shopper can then search in German with German language rules: "Schuh" finds "Schuhe".
+
+List the locales in the index definition and run `npx medusa db:migrate`:
+
+```ts
+export default defineProductSearchIndex({ locales: ['de-DE', 'fr-FR'] })
+```
+
+Each locale uses Elasticsearch's built-in analyzer for its language. To use another one, name it:
+
+```ts
+export default defineProductSearchIndex({
+  locales: { 'de-DE': { analyzer: 'my_german' }, 'fr-FR': {} },
+})
+```
+
+Then ask for a locale in the query:
+
+```json
+{
+  "entity": "product",
+  "filters": { "q": "Schuhe" },
+  "search_options": { "locales": ["de-DE"] }
+}
+```
+
+Hits come back in that language, at the usual paths (`title`, `categories.name`), and so do highlights. Sorting by `title` uses the translated title. Text without a translation is searched and returned in the original.
+
+- **Matching.** `de` or `de-AT` also finds `de-DE`. With several locales, all of them are searched and hits are shown in the first. A query fails if none of its locales is in the index.
+- **Default language.** Without `locales`, a query searches the original text as before. Add your default locale to the list only if you want its language rules.
+- **Filters and facets.** They use the original values, so filter by id or handle where you can.
+- **What is translated.** Every searchable field except SKUs, including the ones you add. Option values and product types are not searchable by default, so they stay in the original.
+- **Size.** Each locale adds a copy of the searchable text to the index. Vector search keeps using the original text.
+
 ## Admin
 
 The dashboard's **Settings → Search** page lists the indexes with their provider, status, and fields, and can reindex or delete them. The same is available through the API: `GET /admin/search-indexes`, and `POST /admin/search-indexes/:id/reindex`, for example:
@@ -353,7 +389,6 @@ In the storefront, replace the old `POST /store/products/search` and `POST /stor
 ## Roadmap
 
 - Cursor pagination.
-- Query time locales.
 - OpenSearch support.
 
 ## Contributing

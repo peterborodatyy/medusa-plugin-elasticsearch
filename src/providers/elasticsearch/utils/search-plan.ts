@@ -5,6 +5,7 @@ import { validateVector } from './embeddings'
 import { wrapElasticsearchError } from './errors'
 import { mapFacetResults } from './facets'
 import { fuseRanks, type RankedHit } from './fusion'
+import { localizeHit } from './locales'
 import { buildFieldPlan, type FieldPlan, type PlannedField } from './mapping'
 import { buildSearchBody } from './query'
 import { mapSearchResult } from './results'
@@ -227,12 +228,15 @@ function hybridHits(
   if (minScore !== undefined)
     ranked = ranked.filter(({ score }) => score >= minScore)
   if (input.pagination?.order?._score === 'ASC') ranked.reverse()
-  return ranked.slice(skip, skip + take).map(({ hit, score }) => ({
-    id: hit._id as string,
-    document: hit._source ?? {},
-    ...(options.include_score ? { score } : {}),
-    ...(hit.highlight ? { highlights: hit.highlight } : {}),
-  }))
+  return ranked.slice(skip, skip + take).map(({ hit, score }) => {
+    const { document, highlight } = localizeHit(hit, input)
+    return {
+      id: hit._id as string,
+      document,
+      ...(options.include_score ? { score } : {}),
+      ...(highlight ? { highlights: highlight } : {}),
+    }
+  })
 }
 
 /**
