@@ -340,6 +340,34 @@ wait_for 'sales channel link indexes the channel' 1 bash -c "curl -s \"$ES/\$(pr
 admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
 wait_for 'sales channel deletion removes channel from product document' 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
 
+echo "== Search by locale"
+translate() { admin -X POST "$MEDUSA/admin/translations/batch" -d "$1"; }
+# in_locale <entity> <locale> <q>
+in_locale() {
+  store_search "$PK" "{\"entity\":\"$1\",\"filters\":{\"q\":\"$3\"},\"search_options\":{\"locales\":[\"$2\"]},\"pagination\":{\"take\":100}}"
+}
+locale_total() { in_locale "$@" | total; }
+check 'nothing is translated yet' "$(locale_total product de-DE Schuh)" 0
+TR_PRODUCT=$(translate "{\"create\":[{\"reference\":\"product\",\"reference_id\":\"$SYNC_ID\",\"locale_code\":\"de-DE\",\"translations\":{\"title\":\"Bequeme Schuhe\"}}]}" | jq -r '.created[0].id')
+wait_for 'new translation is found by its German singular' 1 locale_total product de-DE Schuh
+check 'hit shows the translated title and no copies' \
+  "$(in_locale product de-DE Schuh | jq -r '.results[0].hits[0].document | [.title, has("localized")] | join(",")')" 'Bequeme Schuhe,false'
+check 'language without region matches the locale' "$(locale_total product de Schuh)" 1
+check 'other locales do not find the translation' "$(locale_total product fr-FR Schuh)" 0
+check 'translation is not searched without a locale' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"Schuh"}}' | total)" 0
+check 'untranslated product is found in its original language' "$(locale_total product de-DE tote)" 1
+check 'unknown locale is rejected' \
+  "$(store_status "$PK" '{"entity":"product","search_options":{"locales":["ja"]}}')" 400
+TR_CATEGORY=$(translate "{\"create\":[{\"reference\":\"product_category\",\"reference_id\":\"$CAT_SYNC_ID\",\"locale_code\":\"de-DE\",\"translations\":{\"name\":\"Oberbekleidung\"}}]}" | jq -r '.created[0].id')
+wait_for 'category translation is searchable' 1 locale_total product_category de-DE Oberbekleidung
+wait_for 'category translation reaches its products' "$APPAREL_FACET" locale_total product de-DE Oberbekleidung
+translate "{\"update\":[{\"id\":\"$TR_PRODUCT\",\"translations\":{\"title\":\"Bequeme Stiefel\"}}]}" >/dev/null
+wait_for 'changed translation is searchable' 1 locale_total product de-DE Stiefel
+translate "{\"delete\":[\"$TR_PRODUCT\",\"$TR_CATEGORY\"]}" >/dev/null
+wait_for 'deleted translation is no longer found' 0 locale_total product de-DE Stiefel
+wait_for 'deleted category translation is no longer found' 0 locale_total product_category de-DE Oberbekleidung
+
 echo "== Postgres collection index live sync"
 LIVE_COLLECTION=$(admin -X POST "$MEDUSA/admin/collections" -d '{"title":"E2E Live Collection"}')
 LIVE_COLLECTION_ID=$(jq -r '.collection.id' <<<"$LIVE_COLLECTION")

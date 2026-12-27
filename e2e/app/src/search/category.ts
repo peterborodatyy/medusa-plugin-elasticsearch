@@ -5,4 +5,5 @@ export default defineCategorySearchIndex({
     process.env.SEARCH_ENGINE === 'opensearch'
       ? 'search-opensearch'
       : 'search-elasticsearch',
+  locales: ['de-DE', 'fr-FR'],
 })

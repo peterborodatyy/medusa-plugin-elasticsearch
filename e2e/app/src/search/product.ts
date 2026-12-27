@@ -8,6 +8,7 @@ export default defineProductSearchIndex({
       ? 'search-opensearch'
       : 'search-elasticsearch',
   currencies: ['usd'],
+  locales: ['de-DE', 'fr-FR'],
   embedding: { dimensions: 8 },
   fields: {
     material: search.keyword().filterable(),
