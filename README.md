@@ -35,7 +35,7 @@ Elasticsearch and OpenSearch providers for Medusa's Search Module. Version 2.0.0
 - Medusa 2.23 or later.
 - Elasticsearch 9.x, OpenSearch 2.19 or 3.x, or Elastic Cloud.
 
-Tested end to end with Medusa 2.23.2 and 2.25.5, and Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth).
+Tested end to end with Medusa 2.23.2 and 2.25.5, Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth), and OpenSearch 3.10.1. The integration tests also run on OpenSearch 2.19.9.
 
 ## Installation
 
@@ -454,8 +454,7 @@ In the storefront, replace the old `POST /store/products/search` and `POST /stor
 
 ## Roadmap
 
-- Cursor pagination.
-- OpenSearch support.
+- Recipes for synonyms, autocomplete and custom analyzers.
 
 ## Contributing
 
