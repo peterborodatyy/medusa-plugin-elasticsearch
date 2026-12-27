@@ -1,8 +1,15 @@
 import type { SearchTypes } from '@medusajs/framework/types'
 import type { estypes } from '@elastic/elasticsearch'
+import { planPage } from '../utils/cursor'
 import { mapSearchResult } from '../utils/results'
 
 it('maps Elasticsearch hits and metadata', () => {
+  const input = {
+    index: {},
+    q: 'shoe',
+    pagination: {},
+    search_options: { include_score: true },
+  } as SearchTypes.ProviderSearchQuery
   const result = mapSearchResult(
     {
       took: 3,
@@ -11,13 +18,10 @@ it('maps Elasticsearch hits and metadata', () => {
         hits: [{ _id: 'p1', _source: { id: 'p1' }, _score: 1.4 }],
       },
     } as unknown as estypes.SearchResponse<Record<string, unknown>>,
-    {
-      q: 'shoe',
-      pagination: {},
-      search_options: { include_score: true },
-    } as SearchTypes.ProviderSearchQuery,
+    input,
     [],
-    'exact'
+    'exact',
+    planPage(input)
   )
   expect(result.hits[0]).toMatchObject({
     id: 'p1',

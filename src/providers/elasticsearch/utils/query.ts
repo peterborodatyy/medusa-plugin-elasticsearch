@@ -1,6 +1,7 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import type { estypes } from '@elastic/elasticsearch'
+import { planPage, type Page } from './cursor'
 import { buildFacetAggregations, normalizeFacets } from './facets'
 import { compileFilters } from './filters'
 import { buildFieldPlan, type PlannedField } from './mapping'
@@ -18,18 +19,44 @@ function weighted(field: PlannedField): string {
 const fail = (message: string): never => {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, message)
 }
+
+/** Whether a provider override decides the order, or cannot work with a sort. */
+export function overridesOrder(overrides: Record<string, unknown>): boolean {
+  return [
+    'sort',
+    'search_after',
+    'collapse',
+    'rescore',
+    'retriever',
+    'knn',
+  ].some((key) => key in overrides)
+}
+
+function sortBy(
+  field: PlannedField,
+  order: 'asc' | 'desc'
+): estypes.SortCombinations {
+  const remapped = field.field.provider_options?.elasticsearch?.type
+  if ((field.type !== 'date' && field.type !== 'integer') || remapped)
+    return { [field.target]: order }
+  // Missing values sort as the largest 64-bit integer, which JavaScript cannot
+  // represent, so a cursor could not continue after them.
+  const missing =
+    order === 'asc' ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER
+  return { [field.target]: { order, missing } }
+}
+
 export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
   body: estypes.SearchRequest
   facets: ReturnType<typeof normalizeFacets>
   count: string
+  page: Page
 } {
   const index = input.index
   const plan = buildFieldPlan(index.fields, index.primary_key)
   const options = input.search_options ?? {}
   if (options.locales?.length)
     fail('Query-time locales are not supported by the Elasticsearch provider')
-  if (input.pagination?.cursor)
-    fail('Cursor pagination is not supported by the Elasticsearch provider')
   const q = input.q?.trim() ?? ''
   const searchable = [...plan.fields.values()].filter((f) => f.field.searchable)
   for (const name of options.attributes_to_search_on ?? []) {
@@ -123,8 +150,6 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
     _source: input.attributes_to_retrieve.length
       ? input.attributes_to_retrieve
       : false,
-    from: input.pagination?.skip ?? 0,
-    size: input.pagination?.take ?? 20,
     ...(count === 'exact'
       ? { track_total_hits: true }
       : count === 'none'
@@ -133,15 +158,34 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
   }
   if (options.min_score !== undefined) body.min_score = options.min_score
   const order = input.pagination?.order
-  if (order)
-    body.sort = Object.entries(order).map(([field, direction]) => {
-      if (field === SEARCH_SCORE_KEY)
-        return { _score: { order: direction.toLowerCase() as 'asc' | 'desc' } }
+  const sort = Object.entries(order ?? {}).map(
+    ([field, direction]): estypes.SortCombinations => {
+      const directionKey = direction.toLowerCase() as 'asc' | 'desc'
+      if (field === SEARCH_SCORE_KEY) return { _score: { order: directionKey } }
       const planned = plan.fields.get(field)
       if (!planned?.field.sortable) fail(`Field "${field}" is not sortable`)
-      return { [planned!.target]: direction.toLowerCase() as 'asc' | 'desc' }
-    })
+      return sortBy(planned!, directionKey)
+    }
+  )
   const distinct = options.distinct ?? index.settings?.distinct_attribute
+  // Ends every order with the primary key, so that equal hits keep their
+  // places from page to page.
+  const primaryKey = plan.fields.get(index.primary_key)
+  const overrides = options.provider_options?.elasticsearch ?? {}
+  const totalOrder = Boolean(primaryKey) && !overridesOrder(overrides)
+  if (totalOrder) {
+    if (!sort.length) sort.push({ _score: { order: 'desc' } })
+    if (!order?.[index.primary_key]) sort.push(sortBy(primaryKey!, 'asc'))
+  }
+  if (sort.length) body.sort = sort
+  // Elasticsearch cannot continue after a hit when it collapses results.
+  const page = planPage(
+    input,
+    totalOrder && !distinct ? sort.length : undefined
+  )
+  body.size = page.size
+  if (page.after) body.search_after = page.after as estypes.SortResults
+  else body.from = page.position
   if (distinct) {
     const planned = plan.fields.get(distinct)
     if (!planned) fail(`Unknown distinct field "${distinct}"`)
@@ -181,6 +225,6 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
       post_tags: [highlight.post_tag ?? '</em>'],
     }
   }
-  Object.assign(body, options.provider_options?.elasticsearch ?? {})
-  return { body, facets, count }
+  Object.assign(body, overrides)
+  return { body, facets, count, page }
 }
