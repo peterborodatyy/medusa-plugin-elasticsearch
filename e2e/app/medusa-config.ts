@@ -18,7 +18,9 @@ module.exports = defineConfig({
     },
   },
   admin: { disable: true },
+  featureFlags: { translation: true },
   modules: [
+    { resolve: '@medusajs/medusa/translation' },
     {
       resolve: '@medusajs/medusa/search',
       options: {
