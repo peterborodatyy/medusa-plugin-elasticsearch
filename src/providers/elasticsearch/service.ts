@@ -22,20 +22,67 @@ import {
   type SearchResponseItem,
 } from './utils/search-plan'
 import { isNotFound, wrapElasticsearchError } from './utils/errors'
+import { elasticsearchDialect, type SearchDialect } from './utils/dialect'
 
 type Deps = { logger: Logger }
+/** The parts of the search client the provider uses. */
+export type SearchClient = {
+  indices: {
+    exists: (params: { index: string }) => Promise<boolean>
+    getMapping: (
+      params: Record<string, unknown>
+    ) => Promise<
+      Record<string, { mappings?: { _meta?: Record<string, unknown> } }>
+    >
+    delete: (params: { index: string }) => Promise<unknown>
+    create: (params: Record<string, unknown>) => Promise<unknown>
+    refresh: (params: { index: string }) => Promise<unknown>
+  }
+  cat: {
+    indices: (
+      params: Record<string, unknown>
+    ) => Promise<Record<string, string>[]>
+  }
+  bulk: (params: {
+    operations: Record<string, unknown>[]
+    refresh: boolean
+  }) => Promise<{
+    errors?: boolean
+    items: Record<
+      string,
+      {
+        error?: { reason?: string; status?: number }
+        delete?: { error?: { reason?: string; status?: number } }
+      }
+    >[]
+  }>
+  deleteByQuery: (params: Record<string, unknown>) => Promise<unknown>
+  search: (params: Record<string, unknown>) => Promise<SearchResponseItem>
+  msearch: (params: {
+    searches: unknown[]
+  }) => Promise<{ responses: SearchResponseItem[] }>
+}
+
 export class ElasticsearchSearchProviderService extends AbstractSearchProviderService {
   static identifier = 'search-elasticsearch'
   protected logger_: Logger
   protected options_: ElasticsearchSearchProviderOptions
-  protected client: Client
+  protected client: SearchClient
+  protected dialect: SearchDialect
   private plans = new Map<string, FieldPlan>()
 
-  constructor({ logger }: Deps, options: ElasticsearchSearchProviderOptions) {
+  constructor(
+    { logger }: Deps,
+    options: ElasticsearchSearchProviderOptions,
+    client?: SearchClient,
+    dialect: SearchDialect = elasticsearchDialect
+  ) {
     super()
     this.logger_ = logger
     this.options_ = options
-    this.client = new Client(options.config)
+    this.client =
+      client ?? (new Client(options.config) as unknown as SearchClient)
+    this.dialect = dialect
   }
 
   async upsertIndex({
@@ -48,13 +95,11 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
       const plan = buildFieldPlan(index.fields, index.primary_key)
       // Checked before an existing index is dropped below.
       for (const field of embeddedFields(plan))
-        requireEmbedder(this.options_.embedder, field)
-      const mappings = buildMappings(index)
+        requireEmbedder(this.options_.embedder, field, this.dialect)
+      const mappings = buildMappings(index, this.dialect)
       let exists = false
       try {
-        exists = (
-          await this.client.indices.exists({ index: name })
-        ).valueOf() as boolean
+        exists = await this.client.indices.exists({ index: name })
       } catch (error) {
         if (!isNotFound(error)) throw error
       }
@@ -73,13 +118,17 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
       }
       const settings = deepMerge(
         this.options_.index_settings ?? {},
-        (asRecord(index.settings?.provider_options?.elasticsearch).settings as
-          | Record<string, unknown>
-          | undefined) ?? {}
+        (asRecord(index.settings?.provider_options?.[this.dialect.key])
+          .settings as Record<string, unknown> | undefined) ?? {}
+      )
+      const hasVectors = [...plan.fields.values()].some(
+        (field) => field.type === 'vector'
       )
       await this.client.indices.create({
         index: name,
-        settings,
+        settings: hasVectors
+          ? deepMerge(this.dialect.vectorIndexSettings(settings), settings)
+          : settings,
         mappings,
       })
       this.plans.set(name, plan)
@@ -124,7 +173,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
         .filter(([, value]) => value.mappings?._meta?.medusa_search === true)
         .map(([name]) => ({
           name,
-          provider: ElasticsearchSearchProviderService.identifier,
+          provider: `search-${this.dialect.key}`,
           document_count: counts.get(name) ?? 0,
         }))
     } catch (error) {
@@ -151,7 +200,12 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
           ? await embedDocuments(
               batch,
               embedded,
-              requireEmbedder(this.options_.embedder, embedded[0])
+              requireEmbedder(
+                this.options_.embedder,
+                embedded[0],
+                this.dialect
+              ),
+              this.dialect
             )
           : batch
         const operations = ready.flatMap((doc) => [
@@ -216,7 +270,10 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
           FieldPlan['fields'] extends Map<string, infer T> ? T : never,
         ][]
       )
-      const plan = { primary_key: meta.primary_key ?? 'id', fields }
+      const plan = {
+        primary_key: (meta.primary_key as string | undefined) ?? 'id',
+        fields,
+      }
       this.plans.set(index, plan)
       return plan
     } catch (error) {
@@ -293,14 +350,11 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
     input: SearchTypes.ProviderSearchQuery
   ): Promise<SearchTypes.SearchResult> {
     try {
-      const plan = await planSearch(input, this.queryEmbedder())
+      const plan = await planSearch(input, this.queryEmbedder(), this.dialect)
       const index = input.index.physical_name
       if (plan.bodies.length === 1)
         return plan.toResult([
-          (await this.client.search<Record<string, unknown>>({
-            index,
-            ...plan.bodies[0],
-          })) as SearchResponseItem,
+          await this.client.search({ index, ...plan.bodies[0] }),
         ])
       return plan.toResult(
         await this.multiSearch(plan.bodies.map((body) => ({ index, body })))
@@ -317,7 +371,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
     try {
       const embedQuery = this.queryEmbedder()
       const plans = await Promise.all(
-        inputs.map((input) => planSearch(input, embedQuery))
+        inputs.map((input) => planSearch(input, embedQuery, this.dialect))
       )
       const responses = await this.multiSearch(
         plans.flatMap((plan, i) =>
@@ -340,7 +394,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
     searches: { index: string; body: estypes.SearchRequest }[]
   ): Promise<SearchResponseItem[]> {
     if (!searches.length) return []
-    const { responses } = await this.client.msearch<Record<string, unknown>>({
+    const { responses } = await this.client.msearch({
       searches: searches.flatMap(({ index, body }) => [{ index }, body]),
     })
     return responses
@@ -353,10 +407,14 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
   private queryEmbedder(): EmbedQuery {
     const vectors = new Map<string, Promise<number[]>>()
     return async (text, field) => {
-      const embedder = requireEmbedder(this.options_.embedder, field)
+      const embedder = requireEmbedder(
+        this.options_.embedder,
+        field,
+        this.dialect
+      )
       const vector = vectors.get(text) ?? embedder(text)
       vectors.set(text, vector)
-      return validateVector(await vector, field)
+      return validateVector(await vector, field, this.dialect)
     }
   }
 }

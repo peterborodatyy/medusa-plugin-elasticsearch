@@ -15,7 +15,7 @@
 	<a href="https://www.reddit.com/submit?url=https://github.com/peterborodatyy/medusa-plugin-elasticsearch&title=Medusa%20Elasticsearch%20Search%20Provider"><img alt="Share on Reddit" src="https://img.shields.io/badge/share-on%20Reddit-FF4500?logo=reddit&logoColor=white" height="20"/></a>
 </p>
 
-Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa **2.23 and later** and uses Medusa's index definitions, store search route, and admin reindex APIs.
+Elasticsearch and OpenSearch providers for Medusa's Search Module. Version 2.0.0 supports Medusa **2.23 and later** and uses Medusa's index definitions, store search route, and admin reindex APIs.
 
 ## Features
 
@@ -27,13 +27,13 @@ Elasticsearch provider for Medusa's Search Module. Version 2.0.0 supports Medusa
 - `all`, `any`, and `last` match strategies.
 - Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
 - Sorting, value/range/stats facets, highlighting, distinct values, minimum score, and scores.
-- Elasticsearch index settings and mappings customization.
+- Elasticsearch and OpenSearch index settings and mappings customization.
 - **Not supported yet:** cursor pagination and query time locales.
 
 ## Prerequisites
 
 - Medusa 2.23 or later.
-- Elasticsearch 9.x or Elastic Cloud.
+- Elasticsearch 9.x, OpenSearch 2.19 or 3.x, or Elastic Cloud.
 
 Tested end to end with Medusa 2.23.2 and 2.25.5, and Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth).
 
@@ -98,6 +98,46 @@ options: {
 }
 ```
 
+## OpenSearch
+
+The OpenSearch provider supports OpenSearch 2.19 and 3.x. Register it with the OpenSearch client options:
+
+```ts
+{
+  resolve: 'medusa-plugin-elasticsearch/providers/opensearch',
+  id: 'opensearch',
+  options: {
+    config: {
+      node: process.env.OPENSEARCH_NODE ?? 'http://localhost:9200',
+      auth: {
+        username: process.env.OPENSEARCH_USERNAME!,
+        password: process.env.OPENSEARCH_PASSWORD!,
+      },
+    },
+  },
+}
+```
+
+Set `default_provider: 'search-opensearch'`, or pass `provider: 'search-opensearch'` to `defineProductSearchIndex` and `defineCategorySearchIndex`. OpenSearch-specific field mappings, index settings, and query overrides use `provider_options.opensearch`.
+
+For Amazon OpenSearch Service with IAM, spread the client's request signer into `config`:
+
+```ts
+import { defaultProvider } from '@aws-sdk/credential-provider-node'
+import { AwsSigv4Signer } from '@opensearch-project/opensearch/aws-v3'
+
+config: {
+  ...AwsSigv4Signer({
+    region: 'eu-central-1',
+    service: 'es',
+    getCredentials: () => defaultProvider()(),
+  }),
+  node: process.env.OPENSEARCH_NODE,
+}
+```
+
+Everything else in this README applies to both engines, including vector and hybrid search.
+
 ## Index definitions
 
 Create `src/search/product.ts` and `src/search/category.ts`:
@@ -132,7 +172,7 @@ These helpers define indexes named `product` and `product_category`:
 
 Filterable: `id`, `handle`, `status`, `created_at`, `updated_at`, `collection.*`, `type.*`, `categories.*`, `tags.*`, `variants.id`/`sku`/`barcode`, `options`, `sales_channel_ids` on products; `id`, `handle`, `is_active`, `is_internal`, `parent_category_id` on categories. Facetable: `status`, `collection.title`, `type.value`, `categories.id`, `categories.name`, `tags.value`, `options`. Sortable: `title`, `created_at`, `updated_at` (products); `name`, `rank` (categories).
 
-The product index holds products of every status; Medusa filters storefront results (see below). The category index holds only active, non-internal categories, because Medusa does not scope category searches.
+Pass `provider: 'search-opensearch'` to either helper to use OpenSearch for that index. The product index holds products of every status; Medusa filters storefront results (see below). The category index holds only active, non-internal categories, because Medusa does not scope category searches.
 
 Their options accept `name`, `provider`, `fields`, `graph_fields`, and `events`. The product helper also accepts `currencies`; it defaults to no currencies and adds no price fields unless configured. Each currency adds four fields: `min_price_<currency>` and `max_price_<currency>` are filterable, sortable, retrievable floats with range and stats facets; `original_price_<currency>` is a retrievable float; and `on_sale_<currency>` is a filterable, facetable, retrievable boolean. These amounts are calculated by Medusa's Pricing Module for the currency without region or customer context. Adding a currency changes the product index schema, so run `db:migrate` again.
 

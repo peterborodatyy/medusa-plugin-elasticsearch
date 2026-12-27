@@ -1,6 +1,7 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import type { estypes } from '@elastic/elasticsearch'
+import { elasticsearchDialect, type SearchDialect } from './dialect'
 
 export type PlannedField = {
   path: string
@@ -46,7 +47,8 @@ export function buildFieldPlan(
 function mappingFor(
   field: SearchTypes.SearchFieldDefinition,
   path = '',
-  inArrayObject = false
+  inArrayObject = false,
+  dialect: SearchDialect = elasticsearchDialect
 ): estypes.MappingProperty {
   const children =
     field.type === 'object'
@@ -56,7 +58,8 @@ function mappingFor(
             mappingFor(
               value,
               path ? `${path}.${key}` : key,
-              inArrayObject || Boolean(field.array)
+              inArrayObject || Boolean(field.array),
+              dialect
             ),
           ])
         )
@@ -101,24 +104,20 @@ function mappingFor(
           MedusaError.Types.INVALID_DATA,
           'Vector fields require dimensions'
         )
-      base = {
-        type: 'dense_vector',
-        dims: field.dimensions,
-        index: true,
-        similarity: 'cosine',
-      }
+      base = dialect.vectorMapping(field.dimensions) as estypes.MappingProperty
       break
     default:
       base = {}
   }
   return {
     ...base,
-    ...((field.provider_options?.elasticsearch ?? {}) as object),
+    ...((field.provider_options?.[dialect.key] ?? {}) as object),
   }
 }
 
 export function buildMappings(
-  index: SearchTypes.ResolvedSearchIndexDefinition
+  index: SearchTypes.ResolvedSearchIndexDefinition,
+  dialect: SearchDialect = elasticsearchDialect
 ): estypes.MappingTypeMapping {
   return {
     dynamic: false,
@@ -131,10 +130,10 @@ export function buildMappings(
     properties: Object.fromEntries(
       Object.entries(index.fields).map(([key, field]) => [
         key,
-        mappingFor(field, key),
+        mappingFor(field, key, false, dialect),
       ])
     ),
-    ...((index.settings?.provider_options?.elasticsearch?.mappings as
+    ...((index.settings?.provider_options?.[dialect.key]?.mappings as
       | Partial<estypes.MappingTypeMapping>
       | undefined) ?? {}),
   }

@@ -4,6 +4,8 @@ set -uo pipefail
 
 MEDUSA=${MEDUSA:-http://localhost:9000}
 ES=${ES:-http://localhost:9200}
+SEARCH_ENGINE=${SEARCH_ENGINE:-elasticsearch}
+PROVIDER="search-$SEARCH_ENGINE"
 ADMIN_EMAIL=${ADMIN_EMAIL:-admin@e2e.local}
 ADMIN_PASSWORD=${ADMIN_PASSWORD:-supersecret}
 DATABASE_URL=${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/medusa_e2e}
@@ -52,10 +54,10 @@ export -f product_index
 
 echo "== Admin search indexes"
 INDEXES=$(admin "$MEDUSA/admin/search-indexes")
-check "lists product index with Elasticsearch provider" \
-  "$(jq -r '.search_indexes[] | select(.name == "product") | .provider' <<<"$INDEXES")" search-elasticsearch
-check "lists product_category index with Elasticsearch provider" \
-  "$(jq -r '.search_indexes[] | select(.name == "product_category") | .provider' <<<"$INDEXES")" search-elasticsearch
+check "lists product index with search provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product") | .provider' <<<"$INDEXES")" "$PROVIDER"
+check "lists product_category index with search provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product_category") | .provider' <<<"$INDEXES")" "$PROVIDER"
 check "lists product_collection index with Postgres provider" \
   "$(jq -r '.search_indexes[] | select(.name == "product_collection") | .provider' <<<"$INDEXES")" search-postgres
 check "reindex requires admin auth" \
@@ -167,8 +169,8 @@ check 'batched request returns product and collection results' \
   "$(jq -r '[.results[0].metadata.count,.results[1].metadata.count] | join(",")' <<<"$BATCH")" '1,1'
 
 echo "== Vector and hybrid search"
-check 'mapping declares an eight-dimensional dense vector' \
-  "$(curl -s "$ES/$PRODUCT_INDEX/_mapping" | jq -r --arg index "$PRODUCT_INDEX" '.[$index].mappings.properties.embedding | [.type,.dims] | join(",")')" 'dense_vector,8'
+check 'mapping declares an eight-dimensional vector' \
+  "$(curl -s "$ES/$PRODUCT_INDEX/_mapping" | jq -r --arg index "$PRODUCT_INDEX" '.[$index].mappings.properties.embedding | [.type,(.dimension // .dims)] | join(",")')" "$(if [ "$SEARCH_ENGINE" = opensearch ]; then echo knn_vector,8; else echo dense_vector,8; fi)"
 VECTOR=$(store_search "$PK" '{"entity":"product","search_options":{"vector":{"field":"embedding","query":"carryall"}},"pagination":{"take":5}}')
 check 'vector synonym finds Utility Tote first' \
   "$(jq -r '.results[0].hits[0].document.handle' <<<"$VECTOR")" utility-tote

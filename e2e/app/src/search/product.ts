@@ -3,6 +3,10 @@ import { defineProductSearchIndex } from 'medusa-plugin-elasticsearch/indexes'
 
 // `material` exercises extending the built-in fields through `graph_fields`.
 export default defineProductSearchIndex({
+  provider:
+    process.env.SEARCH_ENGINE === 'opensearch'
+      ? 'search-opensearch'
+      : 'search-elasticsearch',
   currencies: ['usd'],
   embedding: { dimensions: 8 },
   fields: {

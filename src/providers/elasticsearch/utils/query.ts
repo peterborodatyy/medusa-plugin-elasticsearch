@@ -4,6 +4,7 @@ import type { estypes } from '@elastic/elasticsearch'
 import { buildFacetAggregations, normalizeFacets } from './facets'
 import { compileFilters } from './filters'
 import { buildFieldPlan, type PlannedField } from './mapping'
+import { elasticsearchDialect, type SearchDialect } from './dialect'
 
 const SEARCH_SCORE_KEY = '_score'
 
@@ -18,7 +19,10 @@ function weighted(field: PlannedField): string {
 const fail = (message: string): never => {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, message)
 }
-export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
+export function buildSearchBody(
+  input: SearchTypes.ProviderSearchQuery,
+  dialect: SearchDialect = elasticsearchDialect
+): {
   body: estypes.SearchRequest
   facets: ReturnType<typeof normalizeFacets>
   count: string
@@ -27,9 +31,11 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
   const plan = buildFieldPlan(index.fields, index.primary_key)
   const options = input.search_options ?? {}
   if (options.locales?.length)
-    fail('Query-time locales are not supported by the Elasticsearch provider')
+    fail(
+      `Query-time locales are not supported by the ${dialect.label} provider`
+    )
   if (input.pagination?.cursor)
-    fail('Cursor pagination is not supported by the Elasticsearch provider')
+    fail(`Cursor pagination is not supported by the ${dialect.label} provider`)
   const q = input.q?.trim() ?? ''
   const searchable = [...plan.fields.values()].filter((f) => f.field.searchable)
   for (const name of options.attributes_to_search_on ?? []) {
@@ -181,6 +187,6 @@ export function buildSearchBody(input: SearchTypes.ProviderSearchQuery): {
       post_tags: [highlight.post_tag ?? '</em>'],
     }
   }
-  Object.assign(body, options.provider_options?.elasticsearch ?? {})
+  Object.assign(body, options.provider_options?.[dialect.key] ?? {})
   return { body, facets, count }
 }

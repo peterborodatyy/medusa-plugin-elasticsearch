@@ -2,6 +2,7 @@ import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import type { ElasticsearchSearchEmbedder } from '../types'
 import type { FieldPlan, PlannedField } from './mapping'
+import { elasticsearchDialect, type SearchDialect } from './dialect'
 
 const CONCURRENCY = 8
 
@@ -19,17 +20,22 @@ export function embeddedFields(plan: FieldPlan): PlannedField[] {
 
 export function requireEmbedder(
   embedder: ElasticsearchSearchEmbedder | undefined,
-  field: PlannedField
+  field: PlannedField,
+  dialect: SearchDialect = elasticsearchDialect
 ): ElasticsearchSearchEmbedder {
   if (!embedder)
     throw new MedusaError(
       MedusaError.Types.INVALID_ARGUMENT,
-      `Vector field "${field.path}" declares "embed", which requires the "embedder" option on the Elasticsearch search provider`
+      `Vector field "${field.path}" declares "embed", which requires the "embedder" option on the ${dialect.label} search provider`
     )
   return embedder
 }
 
-export function validateVector(value: unknown, field: PlannedField): number[] {
+export function validateVector(
+  value: unknown,
+  field: PlannedField,
+  dialect: SearchDialect = elasticsearchDialect
+): number[] {
   const { dimensions, provider_options } = field.field
   if (!Array.isArray(value) || !value.every((n) => Number.isFinite(n)))
     return invalid(`Vector for "${field.path}" must be an array of numbers`)
@@ -37,8 +43,10 @@ export function validateVector(value: unknown, field: PlannedField): number[] {
     invalid(
       `Vector for "${field.path}" expected ${dimensions} dimensions, got ${value.length}`
     )
-  const similarity = provider_options?.elasticsearch?.similarity ?? 'cosine'
-  if (similarity === 'cosine' && value.every((n) => n === 0))
+  if (
+    dialect.usesCosine(provider_options?.[dialect.key]) &&
+    value.every((n) => n === 0)
+  )
     invalid(
       `Vector for "${field.path}" is all zeros, which cosine similarity cannot compare`
     )
@@ -52,7 +60,8 @@ export function validateVector(value: unknown, field: PlannedField): number[] {
 export async function embedDocuments(
   documents: SearchTypes.SearchDocument[],
   fields: PlannedField[],
-  embedder: ElasticsearchSearchEmbedder
+  embedder: ElasticsearchSearchEmbedder,
+  dialect: SearchDialect = elasticsearchDialect
 ): Promise<SearchTypes.SearchDocument[]> {
   const texts = new Set<string>()
   for (const document of documents)
@@ -83,7 +92,7 @@ export async function embedDocuments(
       return replaceAt(
         copy,
         field.path.split('.'),
-        text ? validateVector(vectors.get(text), field) : undefined
+        text ? validateVector(vectors.get(text), field, dialect) : undefined
       )
     }, document)
   ) as SearchTypes.SearchDocument[]

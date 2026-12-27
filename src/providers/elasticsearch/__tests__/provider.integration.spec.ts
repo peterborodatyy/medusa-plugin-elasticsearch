@@ -1,19 +1,87 @@
 import { Client } from '@elastic/elasticsearch'
+import { Client as OpenSearchClient } from '@opensearch-project/opensearch'
 import { MedusaError } from '@medusajs/framework/utils'
 import type { Logger, SearchTypes } from '@medusajs/framework/types'
 import { ElasticsearchSearchProviderService } from '../service'
+import type { ElasticsearchSearchProviderOptions } from '../types'
+import { OpenSearchSearchProviderService } from '../../opensearch/service'
+import { OpenSearchClientAdapter } from '../../opensearch/client'
 import { wrapElasticsearchError } from '../utils/errors'
 
-const node = process.env.ELASTIC_NODE || 'http://localhost:9200'
+const engine =
+  process.env.SEARCH_ENGINE === 'opensearch' ? 'opensearch' : 'elasticsearch'
+const node =
+  engine === 'opensearch'
+    ? process.env.OPENSEARCH_NODE || 'http://localhost:9200'
+    : process.env.ELASTIC_NODE || 'http://localhost:9200'
 const index = `test_esprov_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
-const client = new Client({ node, requestTimeout: 3000 })
-const provider = new ElasticsearchSearchProviderService(
-  { logger: console as unknown as Logger },
-  {
-    config: { node },
-    index_settings: { number_of_replicas: 0 },
+type TestClient = {
+  ping: () => Promise<unknown>
+  close: () => Promise<void>
+  indices: {
+    delete: (params: { index: string }) => Promise<unknown>
+    getMapping: (params: { index: string }) => Promise<
+      Record<
+        string,
+        {
+          mappings: {
+            _meta?: Record<string, unknown>
+            dynamic?: unknown
+            properties?: Record<string, unknown>
+          }
+        }
+      >
+    >
+    getSettings: (params: {
+      index: string
+    }) => Promise<Record<string, { settings: Record<string, unknown> }>>
+    create: (params: { index: string }) => Promise<unknown>
   }
-)
+}
+const rawClient =
+  engine === 'opensearch'
+    ? new OpenSearchClient({ node, requestTimeout: 3000 })
+    : new Client({ node, requestTimeout: 3000 })
+const openSearchClient =
+  engine === 'opensearch'
+    ? new OpenSearchClientAdapter(
+        { node, requestTimeout: 3000 },
+        rawClient as OpenSearchClient
+      )
+    : undefined
+const client = (engine === 'opensearch'
+  ? {
+      ping: () => openSearchClient!.ping(),
+      close: () => openSearchClient!.close(),
+      indices: {
+        delete: (params: { index: string }) =>
+          openSearchClient!.indices.delete(params),
+        getMapping: async (params: { index: string }) =>
+          openSearchClient!.indices.getMapping(params),
+        getSettings: (params: { index: string }) =>
+          openSearchClient!.getSettings(params),
+        create: (params: { index: string }) =>
+          openSearchClient!.indices.create(params),
+      },
+    }
+  : rawClient) as unknown as TestClient
+const createProvider = (
+  options: Pick<ElasticsearchSearchProviderOptions, 'embedder'> = {}
+) => {
+  const Service =
+    engine === 'opensearch'
+      ? OpenSearchSearchProviderService
+      : ElasticsearchSearchProviderService
+  return new Service(
+    { logger: console as unknown as Logger },
+    {
+      config: { node },
+      index_settings: { number_of_replicas: 0 },
+      ...options,
+    }
+  )
+}
+const provider = createProvider()
 
 const fields = {
   id: { type: 'keyword', filterable: true },
@@ -49,7 +117,7 @@ const definition = {
   settings: {
     typo_tolerance: { enabled: true },
     provider_options: {
-      elasticsearch: { settings: { refresh_interval: '1s' } },
+      [engine]: { settings: { refresh_interval: '1s' } },
     },
   },
   fields,
@@ -190,7 +258,7 @@ async function ifOnline() {
   return true
 }
 
-describe('Elasticsearch provider integration', () => {
+describe(`${engine === 'opensearch' ? 'OpenSearch' : 'Elasticsearch'} provider integration`, () => {
   beforeAll(async () => {
     try {
       await client.ping()
@@ -198,11 +266,11 @@ describe('Elasticsearch provider integration', () => {
     } catch (error) {
       if (process.env.CI !== undefined) {
         throw new Error(
-          `Elasticsearch at ${node} is unreachable in CI: ${String(error)}`
+          `Search engine at ${node} is unreachable in CI: ${String(error)}`
         )
       }
       console.warn(
-        `Skipping Elasticsearch integration assertions: no node reachable at ${node}`
+        `Skipping search integration assertions: no node reachable at ${node}`
       )
       reachable = false
       return
@@ -276,7 +344,7 @@ describe('Elasticsearch provider integration', () => {
         )
         expect(found).toEqual({
           name: index,
-          provider: 'search-elasticsearch',
+          provider: `search-${engine}`,
           document_count: documents.length,
         })
         expect(
@@ -718,7 +786,7 @@ describe('Elasticsearch provider integration', () => {
   })
 })
 
-describe('Elasticsearch vector and hybrid search integration', () => {
+describe('vector and hybrid search integration', () => {
   const vectorIndex = `${index}_vector`
   const concepts = ['cat', 'dog', 'shoe', 'mug']
   // Counts concept words; a number in the text moves the vector a little.
@@ -729,10 +797,7 @@ describe('Elasticsearch vector and hybrid search integration', () => {
         0.01 + text.split(word).length - 1 + ((shift * (i + 3)) % 7) / 100
     )
   })
-  const vectorProvider = new ElasticsearchSearchProviderService(
-    { logger: console as unknown as Logger },
-    { config: { node }, index_settings: { number_of_replicas: 0 }, embedder }
-  )
+  const vectorProvider = createProvider({ embedder })
   const vectorDefinition = {
     physical_name: vectorIndex,
     name: 'vector-integration',

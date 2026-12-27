@@ -61,10 +61,11 @@ jobs:
         run: |
           for f in \
             .medusa/server/src/providers/elasticsearch/index.js \
+            .medusa/server/src/providers/opensearch/index.js \
             .medusa/server/src/indexes/index.js; do
             test -f "$f" || { echo "missing $f"; exit 1; }
           done
-          node -e "require.resolve('medusa-plugin-elasticsearch/providers/elasticsearch'); require.resolve('medusa-plugin-elasticsearch/indexes')"
+          node -e "require.resolve('medusa-plugin-elasticsearch/providers/elasticsearch'); require.resolve('medusa-plugin-elasticsearch/providers/opensearch'); require.resolve('medusa-plugin-elasticsearch/indexes')"
 
   test:
     name: Integration Tests
@@ -114,6 +115,50 @@ jobs:
         env:
           ELASTIC_NODE: http://localhost:9200
 
+  opensearch-integration:
+    name: OpenSearch Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      opensearch:
+        image: opensearchproject/opensearch:3.10.1
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -f http://localhost:9200/_cluster/health || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 30s
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: yarn
+      - name: Install dependencies
+        run: yarn install --immutable
+      - name: Wait for OpenSearch
+        run: |
+          until curl -s http://localhost:9200/_cluster/health | grep -q '"status":"green"\|"status":"yellow"'; do
+            echo "Waiting for OpenSearch..."
+            sleep 5
+          done
+      - name: Run integration tests
+        run: yarn test:integration
+        env:
+          SEARCH_ENGINE: opensearch
+          OPENSEARCH_NODE: http://localhost:9200
+
   e2e:
     name: E2E (Medusa, Elasticsearch ${{ matrix.elasticsearch }})
     strategy:
@@ -124,3 +169,15 @@ jobs:
     uses: ./.github/workflows/e2e.yml
     with:
       elasticsearch: ${{ matrix.elasticsearch }}
+
+  e2e-opensearch:
+    name: E2E (Medusa, OpenSearch ${{ matrix.opensearch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported and latest OpenSearch.
+        opensearch: ['2.19.9', '3.10.1']
+    uses: ./.github/workflows/e2e.yml
+    with:
+      engine: opensearch
+      elasticsearch: ${{ matrix.opensearch }}

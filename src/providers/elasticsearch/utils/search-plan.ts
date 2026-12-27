@@ -8,6 +8,7 @@ import { fuseRanks, type RankedHit } from './fusion'
 import { buildFieldPlan, type FieldPlan, type PlannedField } from './mapping'
 import { buildSearchBody } from './query'
 import { mapSearchResult } from './results'
+import { elasticsearchDialect, type SearchDialect } from './dialect'
 
 type Document = Record<string, unknown>
 type Response = estypes.SearchResponse<Document>
@@ -36,19 +37,23 @@ const fail = (message: string): never => {
 
 export async function planSearch(
   input: SearchTypes.ProviderSearchQuery,
-  embedQuery: EmbedQuery
+  embedQuery: EmbedQuery,
+  dialect: SearchDialect = elasticsearchDialect
 ): Promise<SearchPlan> {
   const vector = input.search_options?.vector
   const ratio = vector
     ? (vector.semantic_ratio ?? (input.q?.trim() ? 0.5 : 1))
     : 0
   return vector && ratio > 0
-    ? planVectorSearch(input, vector, ratio, embedQuery)
-    : planKeywordSearch(input)
+    ? planVectorSearch(input, vector, ratio, embedQuery, dialect)
+    : planKeywordSearch(input, dialect)
 }
 
-function planKeywordSearch(input: SearchTypes.ProviderSearchQuery): SearchPlan {
-  const { body, facets, count } = buildSearchBody(input)
+function planKeywordSearch(
+  input: SearchTypes.ProviderSearchQuery,
+  dialect: SearchDialect
+): SearchPlan {
+  const { body, facets, count } = buildSearchBody(input, dialect)
   return {
     bodies: [body],
     toResult: ([response]) =>
@@ -60,10 +65,11 @@ async function planVectorSearch(
   input: SearchTypes.ProviderSearchQuery,
   vector: SearchTypes.SearchVectorOptions,
   ratio: number,
-  embedQuery: EmbedQuery
+  embedQuery: EmbedQuery,
+  dialect: SearchDialect
 ): Promise<SearchPlan> {
   const options = input.search_options ?? {}
-  const overrides = options.provider_options?.elasticsearch ?? {}
+  const overrides = options.provider_options?.[dialect.key] ?? {}
   const plan = buildFieldPlan(input.index.fields, input.index.primary_key)
   const field = resolveVectorField(vector, plan)
   const hybrid = Boolean(input.q?.trim()) && ratio < 1
@@ -82,32 +88,31 @@ async function planVectorSearch(
 
   // The keyword builder also validates and compiles everything both kinds of
   // search share: filters, facets, distinct, source fields and count mode.
-  const { body, facets, count } = buildSearchBody({
-    ...input,
-    q: hybrid ? input.q : undefined,
-    search_options: { ...options, provider_options: undefined },
-  })
+  const { body, facets, count } = buildSearchBody(
+    {
+      ...input,
+      q: hybrid ? input.q : undefined,
+      search_options: { ...options, provider_options: undefined },
+    },
+    dialect
+  )
   const filter = (body.query?.bool?.filter ?? []) as Query[]
   const distinct = body.collapse?.field
 
   const bodies: estypes.SearchRequest[] = []
   if (take > 0) {
     const queryVector = vector.value
-      ? validateVector(vector.value, field)
+      ? validateVector(vector.value, field, dialect)
       : await embedQuery(vector.query!, field)
     const window = candidateWindow(skip + take)
-    const knn: Query = {
-      knn: {
-        field: field.path,
-        query_vector: queryVector,
-        k: window,
-        // The vector index is approximate. Looking at more candidates than are
-        // kept avoids missing close matches among many similar products.
-        num_candidates: Math.min(MAX_WINDOW, window * 5),
-        // Inside `knn`, so filters apply before the nearest-neighbour cut.
-        ...(filter.length ? { filter } : {}),
-      },
-    }
+    const numCandidates = Math.min(MAX_WINDOW, window * 5)
+    const knn = dialect.knnQuery({
+      field: field.path,
+      vector: queryVector,
+      k: window,
+      numCandidates,
+      filter,
+    })
     if (hybrid) {
       const arm: estypes.SearchRequest = {
         from: 0,
