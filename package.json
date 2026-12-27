@@ -35,7 +35,8 @@
   },
   "files": [
     ".medusa",
-    "!.medusa/server/src/**/__tests__"
+    "!.medusa/server/src/**/__tests__",
+    "!.medusa/server/src/**/__fixtures__"
   ],
   "scripts": {
     "build": "medusa plugin:build",

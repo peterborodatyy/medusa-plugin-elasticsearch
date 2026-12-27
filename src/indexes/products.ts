@@ -6,6 +6,12 @@ import {
 } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import {
+  defineLocalization,
+  translatedEntities,
+  translationEvents,
+  type LocaleOptions,
+} from './locales'
+import {
   loadPricing,
   normalizeCurrencies,
   priceFields,
@@ -200,6 +206,24 @@ export async function resolveProductIds(
     .map((row) => row.id)
     .filter((id): id is string => typeof id === 'string')
   if (event.name.startsWith('product.')) return ids
+  if (event.name.startsWith('translation.')) {
+    const entities = await translatedEntities(ids, context)
+    const products = await Promise.all(
+      entities
+        .filter(({ reference }) => reference.startsWith('product'))
+        .map(({ reference, reference_id }) =>
+          resolveProductIds(
+            {
+              ...event,
+              name: `${reference.replaceAll('_', '-')}.updated`,
+              data: { id: reference_id },
+            },
+            context
+          )
+        )
+    )
+    return [...new Set(products.flat())]
+  }
   if (event.name.startsWith('price-list.')) {
     return resolvePriceListProductIds(event, rows, context)
   }
@@ -353,13 +377,18 @@ export type ProductSearchIndexOptions = {
   }
   /** Extra `query.graph` fields to read, e.g. for fields added through `fields`. */
   graph_fields?: string[]
+  /**
+   * Languages to index translations for, e.g. `['de-DE']`, optionally with the
+   * Elasticsearch analyzer to use. Needs Medusa's Translation Module.
+   */
+  locales?: LocaleOptions
 }
 
 export function defineProductSearchIndex(
   options: ProductSearchIndexOptions = {}
 ) {
   const currencies = normalizeCurrencies(options.currencies ?? [])
-  const fields = search.define({
+  const baseFields = search.define({
     ...productFields.schema,
     ...priceFields(currencies),
     ...(options.embedding
@@ -372,20 +401,38 @@ export function defineProductSearchIndex(
       'The product index field "embedding" is reserved when embedding is configured.'
     )
   }
+  const localization = defineLocalization(
+    baseFields.toFields(),
+    options.locales
+  )
+  const fields = {
+    toFields: () => ({ ...baseFields.toFields(), ...localization?.fields }),
+  }
   const read = [...new Set([...graphFields, ...(options.graph_fields ?? [])])]
-  const transform = (
+  const transform = async (
     rows: ProductGraphRow[],
     context: SearchTypes.SearchIngestionContext
-  ) => transformProducts(rows, context, currencies, options.embedding)
+  ) => {
+    const documents = await transformProducts(
+      rows,
+      context,
+      currencies,
+      options.embedding
+    )
+    return localization?.translate(documents, context) ?? documents
+  }
   return defineSearchIndex({
     name: options.name ?? 'product',
     entity: 'product',
     provider: options.provider ?? 'search-elasticsearch',
     primary_key: 'id',
     fields,
-    events:
-      options.events ??
-      (currencies.length ? [...events, ...priceListEvents] : events),
+    settings: localization?.settings,
+    events: options.events ?? [
+      ...events,
+      ...(currencies.length ? priceListEvents : []),
+      ...(localization ? translationEvents : []),
+    ],
     seed: graphSeed<typeof fields, ProductGraphRow>({
       fields: read,
       transform,

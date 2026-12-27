@@ -222,9 +222,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
         if (response.errors) {
           const item = response.items.find((entry) => entry.index?.error)
           throw Object.assign(
-            new Error(
-              item?.index?.error?.reason ?? 'Elasticsearch bulk indexing failed'
-            ),
+            new Error(item?.index?.error?.reason ?? 'Bulk indexing failed'),
             {
               statusCode: item?.index?.error?.status,
               meta: { body: { error: item?.index?.error } },
@@ -306,7 +304,7 @@ export class ElasticsearchSearchProviderService extends AbstractSearchProviderSe
           )?.delete?.error
           if (failure) {
             throw Object.assign(
-              new Error(failure.reason ?? 'Elasticsearch bulk delete failed'),
+              new Error(failure.reason ?? 'Bulk delete failed'),
               {
                 statusCode: failure.status,
                 meta: { body: { error: failure } },

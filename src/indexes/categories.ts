@@ -5,6 +5,12 @@ import {
   search,
 } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
+import {
+  defineLocalization,
+  translatedEntities,
+  translationEvents,
+  type LocaleOptions,
+} from './locales'
 
 const categoryFields = search.define({
   id: search.keyword().filterable(),
@@ -43,6 +49,28 @@ function transformCategories(rows: CategoryGraphRow[]) {
   return rows.filter((row) => row.is_active && !row.is_internal)
 }
 
+type SearchEvent = Parameters<
+  NonNullable<SearchTypes.SearchIndexDefinition['consume']>
+>[0]
+
+const isTranslationEvent = (event: SearchEvent) =>
+  event.name.startsWith('translation.')
+
+async function resolveCategoryIds(
+  event: SearchEvent,
+  context: SearchTypes.SearchIngestionContext
+): Promise<string[]> {
+  const ids = [event.data]
+    .flat()
+    .map((row: { id?: string } | undefined) => row?.id)
+    .filter((id): id is string => typeof id === 'string')
+  if (!isTranslationEvent(event)) return ids
+  const entities = await translatedEntities(ids, context)
+  return entities
+    .filter(({ reference }) => reference === 'product_category')
+    .map(({ reference_id }) => reference_id)
+}
+
 export type CategorySearchIndexOptions = {
   name?: string
   provider?: string
@@ -50,15 +78,34 @@ export type CategorySearchIndexOptions = {
   events?: string[]
   /** Extra `query.graph` fields to read, e.g. for fields added through `fields`. */
   graph_fields?: string[]
+  /**
+   * Languages to index translations for, e.g. `['de-DE']`, optionally with the
+   * Elasticsearch analyzer to use. Needs Medusa's Translation Module.
+   */
+  locales?: LocaleOptions
 }
 
 export function defineCategorySearchIndex(
   options: CategorySearchIndexOptions = {}
 ) {
-  const fields = search.define({
+  const baseFields = search.define({
     ...categoryFields.schema,
     ...(options.fields ?? {}),
   })
+  const localization = defineLocalization(
+    baseFields.toFields(),
+    options.locales
+  )
+  const fields = {
+    toFields: () => ({ ...baseFields.toFields(), ...localization?.fields }),
+  }
+  const transform = async (
+    rows: CategoryGraphRow[],
+    context: SearchTypes.SearchIngestionContext
+  ) => {
+    const categories = transformCategories(rows)
+    return localization?.translate(categories, context) ?? categories
+  }
   const read = [...new Set([...graphFields, ...(options.graph_fields ?? [])])]
   return defineSearchIndex({
     name: options.name ?? 'product_category',
@@ -66,18 +113,24 @@ export function defineCategorySearchIndex(
     provider: options.provider ?? 'search-elasticsearch',
     primary_key: 'id',
     fields,
+    settings: localization?.settings,
     events: options.events ?? [
       'product-category.created',
       'product-category.updated',
       'product-category.deleted',
+      ...(localization ? translationEvents : []),
     ],
     seed: graphSeed<typeof fields, CategoryGraphRow>({
       fields: read,
-      transform: transformCategories,
+      transform,
     }),
     consume: graphConsume<typeof fields, CategoryGraphRow>({
       fields: read,
-      transform: transformCategories,
+      transform,
+      resolve_ids: resolveCategoryIds,
+      // A deleted translation leaves the category in place.
+      is_delete: (event) =>
+        event.name.endsWith('.deleted') && !isTranslationEvent(event),
     }),
   })
 }
