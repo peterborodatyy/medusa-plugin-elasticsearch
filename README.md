@@ -228,7 +228,7 @@ const embedder = async (text: string): Promise<number[]> => {
     body: JSON.stringify({ model: process.env.EMBEDDINGS_MODEL, input: text }),
   })
   if (!response.ok) {
-    // With `status` set, Medusa retries indexing after a rate limit (429).
+    // With `status` set, a reindex waits and retries after a rate limit (429).
     throw Object.assign(new Error(`Embeddings API returned ${response.status}`), {
       status: response.status,
     })
@@ -292,8 +292,10 @@ Hybrid search, with a keyword query in `filters.q`:
 - **Count and facets.** They cover every match of the filters that has a vector (or, in hybrid search, matches the keywords), not only close matches. `min_score` does not change them.
 - **Scores.** Hybrid scores come from rank positions and are at most about 0.016, so a `min_score` for keyword search does not fit hybrid search.
 - **Embedding calls.** Every product update embeds the product's text again, even if only a price changed, and so does a reindex. If your service charges per call, cache vectors by text in your `embedder`.
+- **Failed embedding calls.** If the `embedder` fails while a product update is indexed, the index keeps the old document, and by default Medusa does not try again. Turn on [event retries](#production-notes), or repair the index with an `in_place` reindex. Keyword search keeps working while the embedding service is down; vector and hybrid searches return an error.
 - **Public endpoint.** `/store/search` is public, and each request with `vector.query` calls your `embedder`. Rate limit the route.
-- **Changing the model.** Reindex after switching models, even if the number of dimensions stays the same.
+- **Changing the model.** If the number of dimensions changes, run `db:migrate`, and the next start rebuilds the index. If it stays the same, reindex.
+- **Ranking precision.** Elasticsearch compares compressed vectors by default, so on some versions (9.0.0 in our tests) products with nearly equal scores can swap places.
 
 ## Admin
 
@@ -318,7 +320,8 @@ curl -X POST "$MEDUSA/admin/search-indexes/product/reindex" -H "Authorization: B
 - **Event throughput.** Index updates run as event subscribers. Medusa's Redis event bus handles one event at a time by default; raise it with `workerOptions: { concurrency: 10 }` in the `@medusajs/medusa/event-bus-redis` options if large imports sync slowly. In our tests this roughly doubled live sync speed. A full reindex does not depend on it (5,000 products reindex in about 11 seconds on a single node).
 - **Imports through scripts.** A `medusa exec` script can exit before the events of its last workflow are sent, so the last batch is not indexed. After an import, run an `in_place` reindex with `since` set to the import start (see [Admin](#admin)).
 - **Sales channel links.** Linking products to a sales channel through `POST /admin/sales-channels/:id/products` emits no product event, so the product documents keep their old `sales_channel_ids` until the product changes or the index is reindexed. Channels set when a product is created are indexed right away.
-- **Rate limits.** When Elasticsearch rejects writes with HTTP 429, the provider reports them as rate limits and Medusa retries with backoff.
+- **Event retries.** Medusa runs each index update once by default, so an update that fails, for example during an outage of Elasticsearch or your embedding service, is lost until the next change or reindex. Set `jobOptions: { attempts: 5, backoff: { type: 'exponential', delay: 1000 } }` in the `@medusajs/medusa/event-bus-redis` options to retry it. This applies to all events, so your other subscribers must be safe to run again.
+- **Rate limits.** When Elasticsearch rejects writes with HTTP 429, the provider reports them as rate limits, and a reindex retries them with backoff. Live updates need event retries, described above.
 - **Facets on numbers.** Medusa allows only `range` facets on numeric and date fields by default. To also get `stats` or `value` facets, list them: `search.float().facetable({ types: ['range', 'stats', 'value'] })`.
 
 ## Provider options
