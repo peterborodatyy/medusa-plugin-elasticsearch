@@ -336,7 +336,9 @@ admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d "{\"name\":\"$O
 SC_SYNC=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Sync Channel"}')
 SC_SYNC_ID=$(jq -r '.sales_channel.id' <<<"$SC_SYNC")
 admin -X POST "$MEDUSA/admin/sales-channels/$SC_SYNC_ID/products" -d "{\"add\":[\"$SYNC_ID\"]}" >/dev/null
-wait_for 'sales channel link indexes the channel' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+# The deletion finds its products by searching the index, so wait until the link
+# is searchable: reading the document by id already shows it before the refresh.
+wait_for 'sales channel link indexes the channel' 1 bash -c "curl -s \"$ES/\$(product_index)/_count?q=sales_channel_ids:$SC_SYNC_ID\" | jq -r .count"
 admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
 wait_for 'sales channel deletion removes channel from product document' 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
 
