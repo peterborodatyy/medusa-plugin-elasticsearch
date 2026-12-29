@@ -155,9 +155,11 @@
       ]
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "**/*.ts",
+      "!**/__tests__/**",
+      "!**/__fixtures__/**"
     ],
-    "coverageDirectory": "./coverage",
+    "coverageDirectory": "<rootDir>/../coverage",
     "testEnvironment": "node"
   }
 }

@@ -4,6 +4,9 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main # keeps the coverage badge current
 
 permissions:
   contents: read
@@ -70,6 +73,9 @@ jobs:
   test:
     name: Integration Tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets Codecov verify uploads without a stored token
     services:
       elasticsearch:
         image: docker.elastic.co/elasticsearch/elasticsearch:9.0.0
@@ -111,13 +117,25 @@ jobs:
           echo "Elasticsearch is ready"
 
       - name: Run integration tests
-        run: yarn test:integration
+        run: yarn test:integration --coverage
         env:
           ELASTIC_NODE: http://localhost:9200
+
+      # Codecov merges the reports of both engines.
+      - name: Upload coverage
+        uses: codecov/codecov-action@v7
+        with:
+          files: ./coverage/lcov.info
+          disable_search: true
+          use_oidc: true
+        continue-on-error: true
 
   opensearch-integration:
     name: OpenSearch Integration Tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets Codecov verify uploads without a stored token
     services:
       opensearch:
         image: opensearchproject/opensearch:3.10.1
@@ -154,10 +172,19 @@ jobs:
             sleep 5
           done
       - name: Run integration tests
-        run: yarn test:integration
+        run: yarn test:integration --coverage
         env:
           SEARCH_ENGINE: opensearch
           OPENSEARCH_NODE: http://localhost:9200
+
+      # Codecov merges the reports of both engines.
+      - name: Upload coverage
+        uses: codecov/codecov-action@v7
+        with:
+          files: ./coverage/lcov.info
+          disable_search: true
+          use_oidc: true
+        continue-on-error: true
 
   e2e:
     name: E2E (Medusa, Elasticsearch ${{ matrix.elasticsearch }})

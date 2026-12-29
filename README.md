@@ -8,6 +8,7 @@
 	<a href="https://www.npmjs.com/package/medusa-plugin-elasticsearch"><img alt="NPM Version" src="https://img.shields.io/npm/v/medusa-plugin-elasticsearch.svg" height="20"/></a>
 	<a href="https://www.npmjs.com/package/medusa-plugin-elasticsearch"><img alt="NPM Downloads" src="https://img.shields.io/npm/dm/medusa-plugin-elasticsearch.svg" height="20"/></a>
 	<a href="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/actions/workflows/tests.yml/badge.svg" height="20"/></a>
+	<a href="https://codecov.io/gh/peterborodatyy/medusa-plugin-elasticsearch"><img alt="Coverage" src="https://codecov.io/gh/peterborodatyy/medusa-plugin-elasticsearch/graph/badge.svg" height="20"/></a>
 	<a href="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/peterborodatyy/medusa-plugin-elasticsearch" height="20"/></a>
 	<a href="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/graphs/contributors"><img alt="Contributors" src="https://img.shields.io/github/contributors/peterborodatyy/medusa-plugin-elasticsearch.svg" height="20"/></a>
 	<a href="https://github.com/peterborodatyy/medusa-plugin-elasticsearch/issues"><img alt="Issues" src="https://img.shields.io/github/issues/peterborodatyy/medusa-plugin-elasticsearch?style=flat" height="20"/></a>
