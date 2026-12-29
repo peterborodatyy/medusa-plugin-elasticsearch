@@ -4,6 +4,10 @@ import { embedder } from './src/lib/embedder'
 loadEnv(process.env.NODE_ENV || 'development', process.cwd())
 
 const cors = process.env.STORE_CORS || 'http://localhost:9000'
+const searchEngine =
+  process.env.SEARCH_ENGINE === 'opensearch' ? 'opensearch' : 'elasticsearch'
+const searchProvider =
+  searchEngine === 'opensearch' ? 'search-opensearch' : 'search-elasticsearch'
 
 module.exports = defineConfig({
   projectConfig: {
@@ -18,7 +22,9 @@ module.exports = defineConfig({
     },
   },
   admin: { disable: true },
+  featureFlags: { translation: true },
   modules: [
+    { resolve: '@medusajs/medusa/translation' },
     {
       resolve: '@medusajs/medusa/search',
       options: {
@@ -29,12 +35,15 @@ module.exports = defineConfig({
             options: { engine: 'native' },
           },
           {
-            resolve: 'medusa-plugin-elasticsearch/providers/elasticsearch',
-            id: 'elasticsearch',
+            resolve: `medusa-plugin-elasticsearch/providers/${searchEngine}`,
+            id: searchEngine,
             options: {
               embedder,
               config: {
-                node: process.env.ELASTIC_NODE || 'http://localhost:9200',
+                node:
+                  searchEngine === 'opensearch'
+                    ? process.env.OPENSEARCH_NODE || 'http://localhost:9200'
+                    : process.env.ELASTIC_NODE || 'http://localhost:9200',
                 // Optional, for checks against a secured cluster.
                 ...(process.env.ELASTIC_API_KEY
                   ? { auth: { apiKey: process.env.ELASTIC_API_KEY } }
@@ -43,7 +52,7 @@ module.exports = defineConfig({
             },
           },
         ],
-        default_provider: 'search-elasticsearch',
+        default_provider: searchProvider,
       },
     },
   ],

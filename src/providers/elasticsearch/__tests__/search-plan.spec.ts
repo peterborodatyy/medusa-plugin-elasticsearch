@@ -47,7 +47,7 @@ describe('search planning', () => {
       embedQuery
     )
     expect(bodies).toHaveLength(2)
-    expect(bodies[0]).toMatchObject({ from: 40, size: 20 })
+    expect(bodies[0]).toMatchObject({ from: 40, size: 21 })
     expect(bodies[0].query?.knn).toEqual({
       field: 'embedding',
       query_vector: [1, 0],

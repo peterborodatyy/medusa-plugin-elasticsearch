@@ -35,6 +35,27 @@ it('maps an Elasticsearch 404 response to NOT_FOUND with its reason', () => {
   )
 })
 
+it('maps an OpenSearch-shaped 404 response to NOT_FOUND', () => {
+  expect(() =>
+    wrapElasticsearchError({
+      statusCode: 404,
+      message: 'Response Error',
+      meta: { body: { error: { reason: 'missing index' } } },
+    })
+  ).toThrow(
+    expect.objectContaining({
+      type: MedusaError.Types.NOT_FOUND,
+      message: 'missing index',
+    })
+  )
+})
+
+it('keeps an OpenSearch-shaped 429 response retryable', () => {
+  expect(() =>
+    wrapElasticsearchError({ statusCode: 429, message: 'too many requests' })
+  ).toThrow(expect.objectContaining({ status: 429 }))
+})
+
 it('keeps the message of a plain error', () => {
   expect(() => wrapElasticsearchError(new Error('connection refused'))).toThrow(
     expect.objectContaining({

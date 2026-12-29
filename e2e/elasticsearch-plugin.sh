@@ -4,6 +4,8 @@ set -uo pipefail
 
 MEDUSA=${MEDUSA:-http://localhost:9000}
 ES=${ES:-http://localhost:9200}
+SEARCH_ENGINE=${SEARCH_ENGINE:-elasticsearch}
+PROVIDER="search-$SEARCH_ENGINE"
 ADMIN_EMAIL=${ADMIN_EMAIL:-admin@e2e.local}
 ADMIN_PASSWORD=${ADMIN_PASSWORD:-supersecret}
 DATABASE_URL=${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/medusa_e2e}
@@ -52,10 +54,10 @@ export -f product_index
 
 echo "== Admin search indexes"
 INDEXES=$(admin "$MEDUSA/admin/search-indexes")
-check "lists product index with Elasticsearch provider" \
-  "$(jq -r '.search_indexes[] | select(.name == "product") | .provider' <<<"$INDEXES")" search-elasticsearch
-check "lists product_category index with Elasticsearch provider" \
-  "$(jq -r '.search_indexes[] | select(.name == "product_category") | .provider' <<<"$INDEXES")" search-elasticsearch
+check "lists product index with search provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product") | .provider' <<<"$INDEXES")" "$PROVIDER"
+check "lists product_category index with search provider" \
+  "$(jq -r '.search_indexes[] | select(.name == "product_category") | .provider' <<<"$INDEXES")" "$PROVIDER"
 check "lists product_collection index with Postgres provider" \
   "$(jq -r '.search_indexes[] | select(.name == "product_collection") | .provider' <<<"$INDEXES")" search-postgres
 check "reindex requires admin auth" \
@@ -157,6 +159,20 @@ check 'variant SKU is searchable' \
 PAGES=$(store_search "$PK" '{"entity":"product","pagination":{"skip":1,"take":2}}')
 check 'pagination returns requested page size' "$(jq -r '.results[0].hits | length' <<<"$PAGES")" 2
 check 'pagination preserves total count' "$(jq -r '.results[0].metadata.count' <<<"$PAGES")" "$PUBLISHED"
+CURSOR_PAGE=$(store_search "$PK" '{"entity":"product","pagination":{"take":5}}')
+CURSOR=$(jq -r '.results[0].metadata.next_cursor // empty' <<<"$CURSOR_PAGE")
+FIRST_CURSOR=$CURSOR
+CURSOR_IDS=$(jq -r '.results[0].hits[].id' <<<"$CURSOR_PAGE")
+while [ -n "$CURSOR" ]; do
+  CURSOR_BODY=$(jq -nc --arg cursor "$CURSOR" '{entity:"product",pagination:{take:5,cursor:$cursor}}')
+  CURSOR_PAGE=$(store_search "$PK" "$CURSOR_BODY")
+  CURSOR_IDS=$(printf '%s\n%s' "$CURSOR_IDS" "$(jq -r '.results[0].hits[].id' <<<"$CURSOR_PAGE")")
+  CURSOR=$(jq -r '.results[0].metadata.next_cursor // empty' <<<"$CURSOR_PAGE")
+done
+check 'cursor pagination returns the full product count' "$(printf '%s\n' "$CURSOR_IDS" | sed '/^$/d' | wc -l | tr -d ' ')" "$PUBLISHED"
+check 'cursor pagination returns every product once' "$(printf '%s\n' "$CURSOR_IDS" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')" "$PUBLISHED"
+check 'skip with cursor is rejected' "$(store_status "$PK" "{\"entity\":\"product\",\"pagination\":{\"skip\":1,\"take\":5,\"cursor\":\"$FIRST_CURSOR\"}}")" 400
+check 'invalid cursor is rejected' "$(store_status "$PK" '{"entity":"product","pagination":{"take":5,"cursor":"garbage"}}')" 400
 
 echo "== Provider routing and batched search"
 wait_for 'seeded Postgres collection index is ready' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Summer\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"
@@ -167,8 +183,8 @@ check 'batched request returns product and collection results' \
   "$(jq -r '[.results[0].metadata.count,.results[1].metadata.count] | join(",")' <<<"$BATCH")" '1,1'
 
 echo "== Vector and hybrid search"
-check 'mapping declares an eight-dimensional dense vector' \
-  "$(curl -s "$ES/$PRODUCT_INDEX/_mapping" | jq -r --arg index "$PRODUCT_INDEX" '.[$index].mappings.properties.embedding | [.type,.dims] | join(",")')" 'dense_vector,8'
+check 'mapping declares an eight-dimensional vector' \
+  "$(curl -s "$ES/$PRODUCT_INDEX/_mapping" | jq -r --arg index "$PRODUCT_INDEX" '.[$index].mappings.properties.embedding | [.type,(.dimension // .dims)] | join(",")')" "$(if [ "$SEARCH_ENGINE" = opensearch ]; then echo knn_vector,8; else echo dense_vector,8; fi)"
 VECTOR=$(store_search "$PK" '{"entity":"product","search_options":{"vector":{"field":"embedding","query":"carryall"}},"pagination":{"take":5}}')
 check 'vector synonym finds Utility Tote first' \
   "$(jq -r '.results[0].hits[0].document.handle' <<<"$VECTOR")" utility-tote
@@ -320,9 +336,39 @@ admin -X POST "$MEDUSA/admin/product-categories/$CAT_SYNC_ID" -d "{\"name\":\"$O
 SC_SYNC=$(admin -X POST "$MEDUSA/admin/sales-channels" -d '{"name":"E2E Sync Channel"}')
 SC_SYNC_ID=$(jq -r '.sales_channel.id' <<<"$SC_SYNC")
 admin -X POST "$MEDUSA/admin/sales-channels/$SC_SYNC_ID/products" -d "{\"add\":[\"$SYNC_ID\"]}" >/dev/null
-wait_for 'sales channel link indexes the channel' 1 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+# The deletion finds its products by searching the index, so wait until the link
+# is searchable: reading the document by id already shows it before the refresh.
+wait_for 'sales channel link indexes the channel' 1 bash -c "curl -s \"$ES/\$(product_index)/_count?q=sales_channel_ids:$SC_SYNC_ID\" | jq -r .count"
 admin -X DELETE "$MEDUSA/admin/sales-channels/$SC_SYNC_ID" >/dev/null
 wait_for 'sales channel deletion removes channel from product document' 0 bash -c "curl -s \"$ES/\$(product_index)/_doc/$SYNC_ID\" | jq -r '._source.sales_channel_ids | any(. == \"$SC_SYNC_ID\")' | sed 's/true/1/;s/false/0/'"
+
+echo "== Search by locale"
+translate() { admin -X POST "$MEDUSA/admin/translations/batch" -d "$1"; }
+# in_locale <entity> <locale> <q>
+in_locale() {
+  store_search "$PK" "{\"entity\":\"$1\",\"filters\":{\"q\":\"$3\"},\"search_options\":{\"locales\":[\"$2\"]},\"pagination\":{\"take\":100}}"
+}
+locale_total() { in_locale "$@" | total; }
+check 'nothing is translated yet' "$(locale_total product de-DE Schuh)" 0
+TR_PRODUCT=$(translate "{\"create\":[{\"reference\":\"product\",\"reference_id\":\"$SYNC_ID\",\"locale_code\":\"de-DE\",\"translations\":{\"title\":\"Bequeme Schuhe\"}}]}" | jq -r '.created[0].id')
+wait_for 'new translation is found by its German singular' 1 locale_total product de-DE Schuh
+check 'hit shows the translated title and no copies' \
+  "$(in_locale product de-DE Schuh | jq -r '.results[0].hits[0].document | [.title, has("localized")] | join(",")')" 'Bequeme Schuhe,false'
+check 'language without region matches the locale' "$(locale_total product de Schuh)" 1
+check 'other locales do not find the translation' "$(locale_total product fr-FR Schuh)" 0
+check 'translation is not searched without a locale' \
+  "$(store_search "$PK" '{"entity":"product","filters":{"q":"Schuh"}}' | total)" 0
+check 'untranslated product is found in its original language' "$(locale_total product de-DE tote)" 1
+check 'unknown locale is rejected' \
+  "$(store_status "$PK" '{"entity":"product","search_options":{"locales":["ja"]}}')" 400
+TR_CATEGORY=$(translate "{\"create\":[{\"reference\":\"product_category\",\"reference_id\":\"$CAT_SYNC_ID\",\"locale_code\":\"de-DE\",\"translations\":{\"name\":\"Oberbekleidung\"}}]}" | jq -r '.created[0].id')
+wait_for 'category translation is searchable' 1 locale_total product_category de-DE Oberbekleidung
+wait_for 'category translation reaches its products' "$APPAREL_FACET" locale_total product de-DE Oberbekleidung
+translate "{\"update\":[{\"id\":\"$TR_PRODUCT\",\"translations\":{\"title\":\"Bequeme Stiefel\"}}]}" >/dev/null
+wait_for 'changed translation is searchable' 1 locale_total product de-DE Stiefel
+translate "{\"delete\":[\"$TR_PRODUCT\",\"$TR_CATEGORY\"]}" >/dev/null
+wait_for 'deleted translation is no longer found' 0 locale_total product de-DE Stiefel
+wait_for 'deleted category translation is no longer found' 0 locale_total product_category de-DE Oberbekleidung
 
 echo "== Postgres collection index live sync"
 LIVE_COLLECTION=$(admin -X POST "$MEDUSA/admin/collections" -d '{"title":"E2E Live Collection"}')

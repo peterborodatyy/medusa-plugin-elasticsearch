@@ -7,9 +7,13 @@ on:
   workflow_call:
     inputs:
       elasticsearch:
-        description: Elasticsearch image tag
+        description: Search engine image tag
         type: string
         required: true
+      engine:
+        description: Search engine (elasticsearch or opensearch)
+        type: string
+        default: elasticsearch
       medusa:
         description: >-
           npm dist-tag or version for the @medusajs/* packages of the fixture
@@ -39,14 +43,19 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:${{ inputs.elasticsearch }}
+        image: ${{ inputs.engine == 'opensearch' && 'opensearchproject/opensearch' || 'docker.elastic.co/elasticsearch/elasticsearch' }}:${{ inputs.elasticsearch }}
         env:
           discovery.type: single-node
-          xpack.security.enabled: "false"
+          # Elasticsearch ignores the OpenSearch variables. OpenSearch refuses to
+          # start on xpack settings, so that one is passed in the options below.
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
           ES_JAVA_OPTS: "-Xms512m -Xmx512m"
         ports:
           - 9200:9200
         options: >-
+          ${{ inputs.engine != 'opensearch' && '-e xpack.security.enabled=false' || '' }}
           --health-cmd "curl -f http://localhost:9200/_cluster/health || exit 1"
           --health-interval 10s
           --health-timeout 5s
@@ -54,7 +63,9 @@ jobs:
           --health-start-period 30s
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/medusa_e2e
+      SEARCH_ENGINE: ${{ inputs.engine }}
       ELASTIC_NODE: http://localhost:9200
+      OPENSEARCH_NODE: http://localhost:9200
       ES: http://localhost:9200
 
     steps:

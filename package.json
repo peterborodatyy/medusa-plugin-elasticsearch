@@ -1,8 +1,8 @@
 {
   "name": "medusa-plugin-elasticsearch",
   "packageManager": "yarn@3.2.4",
-  "version": "2.3.0",
-  "description": "Elasticsearch Search Module provider for Medusa v2",
+  "version": "2.4.0",
+  "description": "Elasticsearch and OpenSearch Search Module providers for Medusa v2",
   "author": "Peter Borodatyy <peterborodatyy@gmail.com>",
   "repository": {
     "type": "git",
@@ -18,6 +18,7 @@
     "medusa-plugin-search",
     "medusa-v2",
     "elasticsearch",
+    "opensearch",
     "medusa-plugin",
     "medusa",
     "medusajs",
@@ -27,13 +28,15 @@
   "exports": {
     "./package.json": "./package.json",
     "./providers/elasticsearch": "./.medusa/server/src/providers/elasticsearch/index.js",
+    "./providers/opensearch": "./.medusa/server/src/providers/opensearch/index.js",
     "./providers/*": "./.medusa/server/src/providers/*/index.js",
     "./indexes": "./.medusa/server/src/indexes/index.js",
     "./.medusa/server/src/providers/*": "./.medusa/server/src/providers/*/index.js"
   },
   "files": [
     ".medusa",
-    "!.medusa/server/src/**/__tests__"
+    "!.medusa/server/src/**/__tests__",
+    "!.medusa/server/src/**/__fixtures__"
   ],
   "scripts": {
     "build": "medusa plugin:build",
@@ -89,7 +92,8 @@
     "undici": "^7.30.1"
   },
   "dependencies": {
-    "@elastic/elasticsearch": "^9.5.0"
+    "@elastic/elasticsearch": "^9.5.0",
+    "@opensearch-project/opensearch": "^3.10.0"
   },
   "peerDependencies": {
     "@medusajs/framework": "^2.23.0",
@@ -151,9 +155,11 @@
       ]
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "**/*.ts",
+      "!**/__tests__/**",
+      "!**/__fixtures__/**"
     ],
-    "coverageDirectory": "./coverage",
+    "coverageDirectory": "<rootDir>/../coverage",
     "testEnvironment": "node"
   }
 }

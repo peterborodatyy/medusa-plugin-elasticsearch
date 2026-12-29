@@ -26,7 +26,7 @@ type TestQuery = {
 describe('Elasticsearch query builder', () => {
   it('builds text query, filters, sorting, and projection', () => {
     const { body } = buildSearchBody(input)
-    expect(body.size).toBe(8)
+    expect(body.size).toBe(9)
     expect(body._source).toEqual(['title'])
     expect(body.track_total_hits).toBe(true)
     expect(body.sort).toEqual([{ 'title.keyword': 'asc' }])

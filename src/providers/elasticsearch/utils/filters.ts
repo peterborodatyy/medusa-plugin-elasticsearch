@@ -35,7 +35,7 @@ function toFieldValue(value: unknown): estypes.FieldValue {
     typeof value === 'boolean'
   )
     return value
-  return fail('Elasticsearch filters only support scalar values')
+  return fail('Filters only support scalar values')
 }
 function exists(field: PlannedField, value: boolean) {
   return value
