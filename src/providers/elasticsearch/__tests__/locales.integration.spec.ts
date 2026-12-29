@@ -1,6 +1,7 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import { defineProductSearchIndex } from '../../../indexes'
+import { languages } from '../../../indexes/locales'
 import { createProvider, node } from '../__fixtures__/engine'
 
 const index = `test_eslocales_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
@@ -22,7 +23,16 @@ const products = [
     description: 'For coffee',
     variants: [{ id: 'v2', title: 'One size', sku: 'MUG-1' }],
   },
-  { id: 'lamp', title: 'Lamp', description: 'A chat light' },
+  {
+    id: 'lamp',
+    title: 'Lamp',
+    description: 'A chat light',
+    // The first category has nothing to translate.
+    categories: [
+      { id: 'bare', name: null, handle: 'bare' },
+      { id: 'cat', name: 'Footwear', handle: 'footwear' },
+    ],
+  },
 ]
 const translations = [
   ['shoes', 'de-DE', { title: 'Rote Schuhe für Herren' }],
@@ -110,6 +120,22 @@ describe('search by locale', () => {
       if (reachable) await test()
     })
 
+  online('has an analyzer for every language it picks one for', async () => {
+    const every = {
+      settings: {},
+      ...defineProductSearchIndex({ locales: languages }),
+      primary_key: 'id',
+      physical_name: `${index}_every`,
+      definition_hash: index,
+    } as SearchTypes.ResolvedSearchIndexDefinition
+    // The languages together exceed the default number of fields.
+    const createWith = createProvider({
+      index_settings: { mapping: { total_fields: { limit: 5000 } } },
+    })
+    await createWith.upsertIndex({ index: every })
+    await createWith.deleteIndex({ index: every.physical_name })
+  })
+
   online('understands word forms of the language', async () => {
     expect(await ids('Schuh', ['de-DE'])).toEqual(['shoes'])
     expect(await ids('chaussure rouge', ['fr-FR'])).toEqual(['shoes'])
@@ -122,6 +148,18 @@ describe('search by locale', () => {
           search_options: { match_strategy },
         })
       ).toEqual(['shoes'])
+  })
+
+  online('does not find everything when it drops every word', async () => {
+    for (const match_strategy of ['all', 'last', 'any'] as const)
+      for (const q of ['für', 'für und'])
+        expect(
+          await ids(q, ['de-DE'], { search_options: { match_strategy } })
+        ).toEqual([])
+    // Still typing "Becher", when "Be" could also be dropped.
+    const search_options = { match_strategy: 'last' as const }
+    expect(await ids('Be', ['de-DE'], { search_options })).toEqual(['mug'])
+    expect(await ids('für Be', ['de-DE'], { search_options })).toEqual(['mug'])
   })
 
   online('searches translations only when a locale is given', async () => {
@@ -164,6 +202,20 @@ describe('search by locale', () => {
         },
         highlights: { title: ['Rote <em>Schuhe</em> für Herren'] },
       },
+    ])
+  })
+
+  online('translates the right one of several nested items', async () => {
+    const { hits } = await search('Zimmerlampe', ['de-DE'], {
+      attributes_to_retrieve: ['title', 'categories.id', 'categories.name'],
+    })
+    const { categories, ...rest } = hits[0].document as {
+      categories: { id: string; name?: string | null }[]
+    }
+    expect(rest).toEqual({ title: 'Zimmerlampe' })
+    expect(categories.map(({ id, name }) => [id, name ?? null])).toEqual([
+      ['bare', null],
+      ['cat', 'Schuhwerk'],
     ])
   })
 

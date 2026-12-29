@@ -90,20 +90,30 @@ async function planVectorSearch(
     {
       ...input,
       q: hybrid ? input.q : undefined,
-      pagination: { ...input.pagination, cursor: undefined },
+      pagination: {
+        ...input.pagination,
+        cursor: undefined,
+        // Both rankings are fused best first, whatever the requested order.
+        ...(hybrid ? { order: undefined } : {}),
+      },
       search_options: { ...options, provider_options: undefined },
     },
     dialect
   )
   const filter = (body.query?.bool?.filter ?? []) as Query[]
   const distinct = body.collapse?.field
+  const sorts = (body.sort ?? []) as estypes.SortCombinations[]
+  // An override that decides the order leaves only what the caller asked for.
+  const sort = overridesOrder(overrides)
+    ? sorts.slice(0, hybrid ? 0 : Object.keys(order).length)
+    : sorts
 
   const bodies: estypes.SearchRequest[] = []
   if (take > 0) {
     const queryVector = vector.value
       ? validateVector(vector.value, field, dialect)
       : await embedQuery(vector.query!, field)
-    const window = candidateWindow(position + take)
+    const window = candidateWindows(position + size).at(-1)!
     const knn = dialect.knnQuery({
       field: field.path,
       vector: queryVector,
@@ -121,6 +131,7 @@ async function planVectorSearch(
         size: window,
         track_total_hits: false,
         _source: body._source,
+        ...(sort.length ? { sort } : {}),
         ...(distinct ? { fields: [distinct] } : {}),
       }
       bodies.push(
@@ -140,7 +151,7 @@ async function planVectorSearch(
         track_total_hits: false,
         _source: body._source,
         ...(body.min_score === undefined ? {} : { min_score: body.min_score }),
-        ...(overridesOrder(overrides) ? {} : { sort: body.sort }),
+        ...(sort.length ? { sort } : {}),
         ...(body.collapse ? { collapse: body.collapse } : {}),
         ...overrides,
       })
@@ -210,6 +221,11 @@ async function planVectorSearch(
   }
 }
 
+/**
+ * Ranking more candidates changes the order of all of them. So the ranking is
+ * built in stages: each one adds to the results of the stage before, from twice
+ * as many candidates. Every page then continues the same list.
+ */
 function hybridHits(
   [keyword, vector]: Response[],
   input: SearchTypes.ProviderSearchQuery,
@@ -217,36 +233,46 @@ function hybridHits(
   distinct: string | undefined,
   { position, size }: Page
 ): RankedHit['hit'][] {
-  let ranked: RankedHit[] = fuseRanks(
-    keyword.hits.hits,
-    vector.hits.hits,
-    ratio
-  )
-  if (distinct) {
-    // Like `collapse`, documents without a value form one group.
-    const seen = new Set<unknown>()
-    ranked = ranked.filter(({ hit }) => {
-      const value = (hit.fields?.[distinct] as unknown[] | undefined)?.[0]
-      if (seen.has(value)) return false
-      seen.add(value)
-      return true
-    })
-  }
   const minScore = input.search_options?.min_score
-  if (minScore !== undefined)
-    ranked = ranked.filter(({ score }) => score >= minScore)
-  if (input.pagination?.order?._score === 'ASC') ranked.reverse()
+  const ranked: RankedHit[] = []
+  const seen = new Set<unknown>()
+  for (const window of candidateWindows(position + size)) {
+    const candidates = fuseRanks(
+      keyword.hits.hits.slice(0, window),
+      vector.hits.hits.slice(0, window),
+      ratio
+    )
+    if (input.pagination?.order?._score === 'ASC') candidates.reverse()
+    for (const { hit, score } of candidates) {
+      if (ranked.length >= stageEnd(window)) break
+      // Like `collapse`, documents without a value form one group.
+      const key = distinct
+        ? (hit.fields?.[distinct] as unknown[] | undefined)?.[0]
+        : hit._id
+      if (seen.has(key) || (minScore !== undefined && score < minScore))
+        continue
+      seen.add(key)
+      ranked.push({ hit, score })
+    }
+  }
   return ranked
     .slice(position, position + size)
     .map(({ hit, score }) => ({ ...hit, _score: score }))
 }
 
-/**
- * How many candidates to rank for a page ending at `end`. Grows in steps, so
- * neighbouring pages rank the same candidates and do not repeat or skip hits.
- */
-function candidateWindow(end: number): number {
-  return Math.min(MAX_WINDOW, Math.ceil(end / 50) * 100)
+const FIRST_WINDOW = 100
+
+/** How many candidates each stage ranks, to know the first `end` results. */
+function candidateWindows(end: number): number[] {
+  const windows = [FIRST_WINDOW]
+  while (stageEnd(windows.at(-1)!) < end)
+    windows.push(Math.min(MAX_WINDOW, windows.at(-1)! * 2))
+  return windows
+}
+
+/** Only the better half is final, except in the last possible stage. */
+function stageEnd(window: number): number {
+  return window < MAX_WINDOW ? window / 2 : Infinity
 }
 
 function resolveVectorField(

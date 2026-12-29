@@ -374,7 +374,7 @@ List the locales in the index definition and run `npx medusa db:migrate`:
 export default defineProductSearchIndex({ locales: ['de-DE', 'fr-FR'] })
 ```
 
-Each locale uses Elasticsearch's built-in analyzer for its language. To use another one, name it:
+Each locale uses the search engine's built-in analyzer for its language, if there is one. To use another one, name it:
 
 ```ts
 export default defineProductSearchIndex({
@@ -396,6 +396,7 @@ Hits come back in that language, at the usual paths (`title`, `categories.name`)
 
 - **Matching.** `de` or `de-AT` also finds `de-DE`. With several locales, all of them are searched and hits are shown in the first. A query fails if none of its locales is in the index.
 - **Default language.** Without `locales`, a query searches the original text as before. Add your default locale to the list only if you want its language rules.
+- **Common words.** Language analyzers drop words such as "the" or "für", so a search for nothing else finds nothing. If such a word matters in your store, name an analyzer that keeps it.
 - **Filters and facets.** They use the original values, so filter by id or handle where you can.
 - **What is translated.** Every searchable field except SKUs, including the ones you add. Option values and product types are not searchable by default, so they stay in the original.
 - **Size.** Each locale adds a copy of the searchable text to the index. Vector search keeps using the original text.

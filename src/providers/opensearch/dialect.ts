@@ -4,10 +4,18 @@ import type { SearchDialect } from '../elasticsearch/utils/dialect'
 export const opensearchDialect: SearchDialect = {
   key: 'opensearch',
   label: 'OpenSearch',
-  vectorMapping: (dimensions) => ({
+  // OpenSearch compares by Euclidean distance unless told otherwise, so a custom
+  // `method` keeps the space type.
+  vectorMapping: (dimensions, fieldOptions) => ({
     type: 'knn_vector',
     dimension: dimensions,
-    method: { name: 'hnsw', engine: 'lucene', space_type: 'cosinesimil' },
+    ...fieldOptions,
+    method: {
+      name: 'hnsw',
+      engine: 'lucene',
+      space_type: spaceType(fieldOptions),
+      ...(fieldOptions?.method as object | undefined),
+    },
   }),
   knnQuery: ({ field, vector, k, numCandidates, filter }) =>
     ({
@@ -25,8 +33,13 @@ export const opensearchDialect: SearchDialect = {
     'index.knn' in userSettings || 'knn' in userSettings
       ? {}
       : { index: { knn: true } },
-  usesCosine: (options) => {
-    const method = options?.method as { space_type?: string } | undefined
-    return (method?.space_type ?? 'cosinesimil') === 'cosinesimil'
-  },
+  usesCosine: (fieldOptions) => spaceType(fieldOptions) === 'cosinesimil',
+}
+
+function spaceType(fieldOptions: Record<string, unknown> | undefined): string {
+  const { method, space_type } = (fieldOptions ?? {}) as {
+    method?: { space_type?: string }
+    space_type?: string
+  }
+  return method?.space_type ?? space_type ?? 'cosinesimil'
 }

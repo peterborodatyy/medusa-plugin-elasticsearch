@@ -78,6 +78,38 @@ describe('search dialects', () => {
     })
   })
 
+  it('keeps the space type when OpenSearch vectors are tuned', () => {
+    const method = (options: Record<string, unknown>) => {
+      const embedding = {
+        type: 'vector',
+        dimensions: 8,
+        provider_options: { opensearch: options },
+      }
+      const { properties } = buildMappings(
+        { ...index, fields: { embedding } } as unknown as typeof index,
+        opensearchDialect
+      )
+      return (properties!.embedding as { method: unknown }).method
+    }
+    const defaults = { name: 'hnsw', engine: 'lucene' }
+    const parameters = { m: 32 }
+    expect(method({ method: { parameters } })).toEqual({
+      ...defaults,
+      space_type: 'cosinesimil',
+      parameters,
+    })
+    expect(method({ method: { engine: 'faiss', space_type: 'l2' } })).toEqual({
+      name: 'hnsw',
+      engine: 'faiss',
+      space_type: 'l2',
+    })
+    expect(method({ space_type: 'l2' })).toEqual({
+      ...defaults,
+      space_type: 'l2',
+    })
+    expect(opensearchDialect.usesCosine({ space_type: 'l2' })).toBe(false)
+  })
+
   it('turns on k-NN for OpenSearch unless the user decided', () => {
     const { vectorIndexSettings } = opensearchDialect
     expect(vectorIndexSettings({ number_of_shards: 2 })).toEqual({

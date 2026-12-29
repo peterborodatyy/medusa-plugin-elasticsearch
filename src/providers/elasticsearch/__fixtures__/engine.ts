@@ -12,7 +12,7 @@ export const node =
     : process.env.ELASTIC_NODE || 'http://localhost:9200'
 
 export const createProvider = (
-  options: Pick<ElasticsearchSearchProviderOptions, 'embedder'> = {}
+  options: Omit<ElasticsearchSearchProviderOptions, 'config'> = {}
 ) => {
   const Service =
     engine === 'opensearch'
@@ -22,8 +22,8 @@ export const createProvider = (
     { logger: console as unknown as Logger },
     {
       config: { node },
-      index_settings: { number_of_replicas: 0 },
       ...options,
+      index_settings: { number_of_replicas: 0, ...options.index_settings },
     }
   )
 }

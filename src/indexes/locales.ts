@@ -16,7 +16,7 @@ export const translationEvents = [
   'translation.deleted',
 ]
 
-// Elasticsearch's built-in language analyzers.
+// The engines' built-in language analyzers.
 const analyzers: Record<string, string> = {
   ar: 'arabic',
   hy: 'armenian',
@@ -59,6 +59,13 @@ const analyzers: Record<string, string> = {
   ko: 'cjk',
 }
 
+export const languages = Object.keys(analyzers)
+
+// OpenSearch does not have these.
+const elasticsearchOnly = ['serbian']
+
+type Locale = { code: string; analyzer?: string; engines?: Engine[] }
+
 /** What an index definition needs to hold translated copies of its fields. */
 export type Localization = {
   fields: Fields
@@ -89,19 +96,19 @@ export function defineLocalization(
     fields: {
       localized: hiddenObject(
         Object.fromEntries(
-          locales.map(({ code, analyzer }) => [
-            code,
-            hiddenObject(withAnalyzer(copies, analyzer)),
+          locales.map((locale) => [
+            locale.code,
+            hiddenObject(withAnalyzer(copies, locale)),
           ])
         )
       ),
     },
     settings: {
-      provider_options: forEveryEngine({
+      provider_options: forEveryEngine(() => ({
         locales: Object.fromEntries(
           codes.map((code) => [code, `localized.${code}`])
         ),
-      }),
+      })),
     },
     translate: async (documents, context) => {
       const byLocale = await loadTranslations(documents, codes, context)
@@ -118,39 +125,56 @@ export function defineLocalization(
   }
 }
 
+const engines = ['elasticsearch', 'opensearch'] as const
+type Engine = (typeof engines)[number]
+
 /** A definition does not know which provider will serve it. */
-function forEveryEngine(options: Record<string, unknown>) {
-  return { elasticsearch: options, opensearch: options }
+function forEveryEngine<T>(options: (engine: Engine) => T) {
+  return Object.fromEntries(
+    engines.map((engine) => [engine, options(engine)])
+  ) as Record<Engine, T>
 }
 
-export function parseLocales(
-  options: LocaleOptions | undefined
-): { code: string; analyzer?: string }[] {
+export function parseLocales(options: LocaleOptions | undefined): Locale[] {
   const entries: [string, { analyzer?: string }][] = Array.isArray(options)
     ? options.map((locale) => [locale, {}])
     : Object.entries(options ?? {})
   const seen = new Set<string>()
   return entries.map(([locale, { analyzer }]) => {
-    const code = canonicalLocale(locale)
+    const code = formatLocale(locale)
     if (seen.has(code)) throw new Error(`Duplicate locale "${locale}".`)
     seen.add(code)
+    if (analyzer) return { code, analyzer }
+    const builtIn =
+      code === 'pt-BR' ? 'brazilian' : analyzers[code.split('-')[0]]
     return {
       code,
-      analyzer:
-        analyzer ??
-        (code === 'pt-BR' ? 'brazilian' : analyzers[code.split('-')[0]]),
+      analyzer: builtIn,
+      ...(elasticsearchOnly.includes(builtIn)
+        ? { engines: ['elasticsearch' as const] }
+        : {}),
     }
   })
 }
 
-function canonicalLocale(locale: string): string {
+/**
+ * The locale in its usual case, which is how Medusa stores it. The canonical
+ * form of `Intl` would not do: it renames some, such as `tl-PH` to `fil-PH`.
+ */
+function formatLocale(locale: string): string {
   try {
-    return Intl.getCanonicalLocales(locale)[0]
+    Intl.getCanonicalLocales(locale)
   } catch {
     throw new Error(
       `Invalid locale "${locale}": use a language tag such as "de-DE".`
     )
   }
+  return locale
+    .toLowerCase()
+    .replace(/-[a-z]{2}(?=-|$)/g, (region) => region.toUpperCase())
+    .replace(/-[a-z]{4}(?=-|$)/g, (script) =>
+      script.replace(/[a-z]/, (letter) => letter.toUpperCase())
+    )
 }
 
 function hiddenObject(fields: Fields): SearchTypes.SearchFieldDefinition {
@@ -174,23 +198,62 @@ function searchableFields(fields: Fields, prefix = ''): Fields {
         searchable: field.searchable,
         ...(field.sortable ? { sortable: true } : {}),
         retrievable: false,
+        ...(field.provider_options
+          ? { provider_options: withoutCopyTo(field.provider_options) }
+          : {}),
       }
   }
   return result
 }
 
-function withAnalyzer(fields: Fields, analyzer: string | undefined): Fields {
-  if (!analyzer) return fields
+// `copy_to` would add translations to a field for searches without a locale.
+function withoutCopyTo(
+  options: NonNullable<SearchTypes.SearchFieldDefinition['provider_options']>
+) {
   return Object.fromEntries(
-    Object.entries(fields).map(([name, field]) => [
-      name,
-      field.type === 'object'
-        ? { ...field, fields: withAnalyzer(field.fields ?? {}, analyzer) }
-        : field.type === 'text'
-          ? { ...field, provider_options: forEveryEngine({ analyzer }) }
-          : field,
-    ])
+    Object.entries(options).map(([engine, mapping]) => {
+      const copied = { ...(mapping as Record<string, unknown>) }
+      delete copied.copy_to
+      return [engine, copied]
+    })
   )
+}
+
+function withAnalyzer(fields: Fields, locale: Locale): Fields {
+  return Object.fromEntries(
+    Object.entries(fields).map(([name, field]) => {
+      if (field.type === 'object')
+        return [
+          name,
+          { ...field, fields: withAnalyzer(field.fields ?? {}, locale) },
+        ]
+      if (field.type !== 'text') return [name, field]
+      const provider_options = forEveryEngine((engine) =>
+        analyzedBy(locale, engine, field.provider_options?.[engine])
+      )
+      return [name, { ...field, provider_options }]
+    })
+  )
+}
+
+/** A field's own mapping options, with the analyzer of a locale. */
+function analyzedBy(
+  { analyzer, engines: supported = [...engines] }: Locale,
+  engine: Engine,
+  options: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const type = String(options.type ?? 'text')
+  if (
+    !analyzer ||
+    !supported.includes(engine) ||
+    !['text', 'search_as_you_type'].includes(type)
+  )
+    return options
+  const result: Record<string, unknown> = { ...options, analyzer }
+  // These belong to the analyzer that was just replaced.
+  delete result.search_analyzer
+  delete result.search_quote_analyzer
+  return result
 }
 
 /**

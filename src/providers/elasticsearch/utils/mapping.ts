@@ -64,6 +64,7 @@ function mappingFor(
           ])
         )
       : undefined
+  const options = field.provider_options?.[dialect.key] ?? {}
   let base: estypes.MappingProperty
   switch (field.type) {
     case 'keyword':
@@ -104,15 +105,14 @@ function mappingFor(
           MedusaError.Types.INVALID_DATA,
           'Vector fields require dimensions'
         )
-      base = dialect.vectorMapping(field.dimensions) as estypes.MappingProperty
-      break
+      return dialect.vectorMapping(
+        field.dimensions,
+        options
+      ) as estypes.MappingProperty
     default:
       base = {}
   }
-  return {
-    ...base,
-    ...((field.provider_options?.[dialect.key] ?? {}) as object),
-  }
+  return { ...base, ...(options as object) }
 }
 
 export function buildMappings(

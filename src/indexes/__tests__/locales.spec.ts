@@ -1,6 +1,7 @@
+import { search } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import { defineCategorySearchIndex } from '../categories'
-import { parseLocales } from '../locales'
+import { parseLocales, type LocaleOptions } from '../locales'
 import { defineProductSearchIndex } from '../products'
 
 type SearchEvent = Parameters<
@@ -76,6 +77,13 @@ describe('locale options', () => {
     ])
   })
 
+  it('keeps codes that have a newer name, as Medusa stores them', () => {
+    const codes = ['tl-PH', 'ZH-hant-tw'].map(
+      (locale) => parseLocales([locale])[0].code
+    )
+    expect(codes).toEqual(['tl-PH', 'zh-Hant-TW'])
+  })
+
   it('rejects invalid and duplicate codes', () => {
     expect(() => parseLocales(['de.DE'])).toThrow('Invalid locale "de.DE"')
     expect(() => parseLocales(['de-DE', 'DE-de'])).toThrow('Duplicate locale')
@@ -120,6 +128,61 @@ describe('localized product index', () => {
           locales: { 'de-DE': 'localized.de-DE', 'fr-FR': 'localized.fr-FR' },
         },
       },
+    })
+  })
+
+  const titleOptions = (
+    locales: LocaleOptions,
+    provider_options?: Record<string, Record<string, unknown>>
+  ) => {
+    const title = search.text().searchable()
+    const { fields } = define({
+      locales,
+      fields: {
+        title: provider_options
+          ? title.providerOptions(provider_options)
+          : title,
+      },
+    })
+    return Object.values(fields.localized.fields!)[0].fields!.title
+      .provider_options
+  }
+
+  it('leaves out built-in analyzers that OpenSearch does not have', () => {
+    expect(titleOptions(['sr-RS'])).toEqual({
+      elasticsearch: { analyzer: 'serbian' },
+      opensearch: {},
+    })
+    expect(titleOptions({ 'sr-RS': { analyzer: 'serbian' } })).toEqual({
+      elasticsearch: { analyzer: 'serbian' },
+      opensearch: { analyzer: 'serbian' },
+    })
+  })
+
+  it("keeps a field's own mapping, except for the analyzer", () => {
+    const elasticsearch = {
+      analyzer: 'synonyms',
+      search_analyzer: 'synonyms_search',
+      similarity: 'boolean',
+      copy_to: 'everything',
+    }
+    expect(titleOptions(['pl-PL'], { elasticsearch })).toEqual({
+      elasticsearch: {
+        analyzer: 'synonyms',
+        search_analyzer: 'synonyms_search',
+        similarity: 'boolean',
+      },
+      opensearch: {},
+    })
+    expect(titleOptions(['de-DE'], { elasticsearch })).toEqual({
+      elasticsearch: { analyzer: 'german', similarity: 'boolean' },
+      opensearch: { analyzer: 'german' },
+    })
+    expect(
+      titleOptions(['de-DE'], { elasticsearch: { type: 'keyword' } })
+    ).toEqual({
+      elasticsearch: { type: 'keyword' },
+      opensearch: { analyzer: 'german' },
     })
   })
 

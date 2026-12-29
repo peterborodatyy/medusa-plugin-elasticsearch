@@ -59,6 +59,20 @@ export function localizedPaths(
   return copies.length ? copies : [path]
 }
 
+/**
+ * The parts of a document to fetch. Translations of nested items are found by
+ * position, and the engines leave out items of which nothing was requested. So
+ * nested values are fetched whole, and `localizeHit` picks what was requested.
+ */
+export function sourcePaths(
+  attributes: string[],
+  localePath: string | undefined
+): string[] {
+  if (!localePath) return attributes
+  const paths = [...new Set(attributes.map((path) => path.split('.')[0]))]
+  return [...paths, ...paths.map((path) => `${localePath}.${path}`)]
+}
+
 /** Shows a hit in the best matching locale, at the original field paths. */
 export function localizeHit(
   hit: Pick<estypes.SearchHit<Document>, '_source' | 'highlight'>,
@@ -75,7 +89,10 @@ export function localizeHit(
     copies
   )
   return {
-    document: overlay(original, copy) as Document,
+    document: pick(
+      overlay(original, copy) as Document,
+      input.attributes_to_retrieve
+    ),
     ...(hit.highlight
       ? { highlight: originalPaths(hit.highlight, localePaths) }
       : {}),
@@ -96,7 +113,29 @@ function overlay(original: unknown, copy: unknown): unknown {
         ])
       ),
     }
-  return copy
+  return isRecord(copy) ? original : copy
+}
+
+/** What the engines' source filtering does: keep `paths`, drop empty items. */
+function pick(document: Document, paths: string[]): Document {
+  const children = new Map<string, string[]>()
+  for (const path of paths) {
+    const [key, ...rest] = path.split('.')
+    children.set(key, [...(children.get(key) ?? []), rest.join('.')])
+  }
+  const result: Document = {}
+  for (const [key, nested] of children) {
+    const value = document[key]
+    if (value === undefined) continue
+    if (nested.includes('')) result[key] = value
+    else if (Array.isArray(value))
+      result[key] = value
+        .filter(isRecord)
+        .map((item) => pick(item, nested))
+        .filter((item) => Object.keys(item).length)
+    else if (isRecord(value)) result[key] = pick(value, nested)
+  }
+  return result
 }
 
 function originalPaths(

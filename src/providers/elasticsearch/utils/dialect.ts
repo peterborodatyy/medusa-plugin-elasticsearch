@@ -4,7 +4,10 @@ import type { estypes } from '@elastic/elasticsearch'
 export type SearchDialect = {
   key: 'elasticsearch' | 'opensearch'
   label: 'Elasticsearch' | 'OpenSearch'
-  vectorMapping: (dimensions: number) => Record<string, unknown>
+  vectorMapping: (
+    dimensions: number,
+    fieldOptions?: Record<string, unknown>
+  ) => Record<string, unknown>
   knnQuery: (input: {
     field: string
     vector: number[]
@@ -23,11 +26,12 @@ export type SearchDialect = {
 export const elasticsearchDialect: SearchDialect = {
   key: 'elasticsearch',
   label: 'Elasticsearch',
-  vectorMapping: (dimensions) => ({
+  vectorMapping: (dimensions, fieldOptions) => ({
     type: 'dense_vector',
     dims: dimensions,
     index: true,
     similarity: 'cosine',
+    ...fieldOptions,
   }),
   knnQuery: ({ field, vector, k, numCandidates, filter }) => ({
     knn: {

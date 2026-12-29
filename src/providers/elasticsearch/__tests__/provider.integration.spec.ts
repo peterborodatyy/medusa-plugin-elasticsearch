@@ -988,6 +988,26 @@ describe('vector and hybrid search integration', () => {
     }
   )
 
+  it.each([undefined, 'group'])(
+    'pages a hybrid search to the end with a cursor (distinct: %s)',
+    async (distinct) => {
+      if (!online) return
+      const seen: string[] = []
+      let cursor: string | undefined
+      do {
+        const result = await run({
+          q: 'whiskers',
+          search_options: { vector: { query: 'cat 7' }, distinct },
+          pagination: { take: distinct ? 1 : 35, cursor },
+        })
+        seen.push(...ids(result))
+        cursor = result.metadata.next_cursor
+      } while (cursor)
+      expect(new Set(seen).size).toBe(seen.length)
+      if (!distinct) expect(seen).toHaveLength(304)
+    }
+  )
+
   it('answers mixed batches like single searches, embedding a query once', async () => {
     if (!online) return
     const inputs = [
@@ -1023,6 +1043,7 @@ describe('cursor pagination integration', () => {
       created_at: { type: 'date', sortable: true },
       rank: { type: 'integer', sortable: true },
       price: { type: 'float', sortable: true },
+      active: { type: 'boolean', sortable: true },
       group: { type: 'keyword', filterable: true, facetable: true },
       embedding: { type: 'vector', dimensions: 2 },
     },
@@ -1035,6 +1056,7 @@ describe('cursor pagination integration', () => {
       : { created_at: `2024-01-${String((i % 20) + 1).padStart(2, '0')}` }),
     ...(i % 5 === 0 ? {} : { rank: i % 3 }),
     ...(i % 4 === 0 ? {} : { price: i % 2 ? 1.5 : 2.5 }),
+    ...(i % 3 === 0 ? {} : { active: i % 2 === 0 }),
     group: `group-${i % 8}`,
     embedding: i % 2 ? [1, 0] : [0, 1],
   })) as SearchTypes.SearchDocument[]
@@ -1086,6 +1108,8 @@ describe('cursor pagination integration', () => {
     ['integer descending', { pagination: { order: { rank: 'DESC' } } }],
     ['float ascending', { pagination: { order: { price: 'ASC' } } }],
     ['float descending', { pagination: { order: { price: 'DESC' } } }],
+    ['boolean ascending', { pagination: { order: { active: 'ASC' } } }],
+    ['boolean descending', { pagination: { order: { active: 'DESC' } } }],
     ['title ascending', { pagination: { order: { title: 'ASC' } } }],
     ['title descending', { pagination: { order: { title: 'DESC' } } }],
     [
@@ -1210,6 +1234,13 @@ describe('cursor pagination integration', () => {
         cursor: last.metadata.next_cursor,
       })
       expect(beyond.hits.map((hit) => hit.id)).toEqual(ids.slice(10000, 10010))
+
+      // Medusa counts disjunctive facets with the cursor of the page.
+      const counted = await page({
+        take: 0,
+        cursor: beyond.metadata.next_cursor,
+      })
+      expect(counted.metadata.count).toBe(10050)
 
       // Distinct results are paged by offset, which ends there.
       const distinct = await page({ skip: 9990, take: 10 }, 'id')

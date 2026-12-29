@@ -13,6 +13,7 @@ const index = {
     title: { type: 'text', searchable: true, sortable: true },
     created_at: { type: 'date', sortable: true },
     rank: { type: 'integer', sortable: true },
+    active: { type: 'boolean', sortable: true },
     stamp: {
       type: 'date',
       sortable: true,
@@ -80,6 +81,29 @@ describe('sort order', () => {
       { stamp: 'asc' },
       { id: 'asc' },
     ])
+  })
+
+  it('sorts booleans as numbers, for the same reason', async () => {
+    const { bodies } = await plan({ order: { active: 'DESC' } })
+    expect(bodies[0].sort).toEqual([
+      {
+        active: {
+          order: 'desc',
+          missing: -Number.MAX_SAFE_INTEGER,
+          numeric_type: 'long',
+        },
+      },
+      { id: 'asc' },
+    ])
+  })
+
+  it('keeps a requested order next to an override', async () => {
+    const provider_options = { elasticsearch: { collapse: { field: 'rank' } } }
+    const { bodies } = await plan(
+      { order: { _score: 'ASC' } },
+      { vector, provider_options }
+    )
+    expect(bodies[0].sort).toEqual([{ _score: { order: 'asc' } }])
   })
 
   it('leaves the order to overrides that set or exclude it', async () => {
@@ -159,7 +183,7 @@ describe('next cursor', () => {
   it('is ignored when only counts and facets are wanted', async () => {
     const cursor = (await answer(9, { take: 2 })).metadata.next_cursor
     const { bodies } = await plan({ take: 0, cursor })
-    expect(bodies[0].size).toBe(0)
+    expect(bodies[0]).toMatchObject({ from: 0, size: 0 })
     expect(bodies[0]).not.toHaveProperty('search_after')
   })
 

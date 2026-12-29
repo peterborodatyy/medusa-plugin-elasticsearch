@@ -8,6 +8,7 @@ import {
   declaredLocales,
   localizedPaths,
   requestedLocalePaths,
+  sourcePaths,
 } from './locales'
 import { buildFieldPlan, type PlannedField } from './mapping'
 import { elasticsearchDialect, type SearchDialect } from './dialect'
@@ -44,13 +45,20 @@ function sortBy(
   dialect: SearchDialect
 ): estypes.SortCombinations {
   const remapped = field.field.provider_options?.[dialect.key]?.type
-  if ((field.type !== 'date' && field.type !== 'integer') || remapped)
+  if (!['date', 'integer', 'boolean'].includes(field.type) || remapped)
     return { [field.target]: order }
   // Missing values sort as the largest 64-bit integer, which JavaScript cannot
   // represent, so a cursor could not continue after them.
   const missing =
     order === 'asc' ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER
-  return { [field.target]: { order, missing } }
+  return {
+    [field.target]: {
+      order,
+      missing,
+      // As booleans, the engines would not accept that number.
+      ...(field.type === 'boolean' ? { numeric_type: 'long' as const } : {}),
+    },
+  }
 }
 
 export function buildSearchBody(
@@ -110,17 +118,14 @@ export function buildSearchBody(
           query: text,
           fields: fs,
           operator: 'and',
-          // Language analyzers drop words such as "the". Every term has to
-          // match, so a dropped one must not rule out all documents.
-          ...(localePaths.length && strategy !== 'any'
-            ? { zero_terms_query: 'all' }
-            : {}),
           ...(fuzzyEnabled ? { fuzziness } : {}),
           ...extra,
         },
       }) as estypes.QueryDslQueryContainer
-    const exact = (text: string) =>
-      exactFields.length ? make(text, exactFields, { fuzziness: 0 }) : undefined
+    const exact = (text: string, extra: Record<string, unknown> = {}) =>
+      exactFields.length
+        ? make(text, exactFields, { fuzziness: 0, ...extra })
+        : undefined
     if (!fields.length) textClause = { match_none: {} }
     else if (strategy === 'any')
       textClause = {
@@ -137,26 +142,43 @@ export function buildSearchBody(
       }
     else {
       const terms: string[] = q.split(/\s+/).filter(Boolean)
-      const must = terms.map((term, i) => ({
-        bool: {
-          should: [
-            make(
-              term,
-              fuzzyFields,
-              strategy === 'last' && i === terms.length - 1
-                ? { type: 'bool_prefix' }
-                : {}
+      const matchTerms = (extra: Record<string, unknown> = {}) =>
+        terms.map((term, i) => ({
+          bool: {
+            should: [
+              make(term, fuzzyFields, {
+                ...(strategy === 'last' && i === terms.length - 1
+                  ? { type: 'bool_prefix' }
+                  : {}),
+                ...extra,
+              }),
+              exact(term, extra),
+            ].filter((clause): clause is estypes.QueryDslQueryContainer =>
+              Boolean(clause)
             ),
-            exact(term),
-          ].filter((clause): clause is estypes.QueryDslQueryContainer =>
-            Boolean(clause)
-          ),
-          minimum_should_match: 1,
-        },
-      }))
+            minimum_should_match: 1,
+          },
+        }))
       textClause = {
         bool: {
-          must,
+          // Language analyzers drop words such as "the". Every term has to
+          // match, so a dropped one must not rule out all documents. It must not
+          // let in all of them either, so one term has to match for real; the
+          // standard analyzer keeps every word.
+          ...(localePaths.length
+            ? {
+                must: matchTerms({ zero_terms_query: 'all' }),
+                filter: {
+                  bool: {
+                    should: [
+                      ...matchTerms(),
+                      ...matchTerms({ analyzer: 'standard' }),
+                    ],
+                    minimum_should_match: 1,
+                  },
+                },
+              }
+            : { must: matchTerms() }),
           should: [{ multi_match: { query: q, fields, type: 'phrase' } }],
         },
       }
@@ -172,14 +194,7 @@ export function buildSearchBody(
   const body: estypes.SearchRequest = {
     query,
     _source: input.attributes_to_retrieve.length
-      ? [
-          ...input.attributes_to_retrieve,
-          ...localePaths
-            .slice(0, 1)
-            .flatMap((locale) =>
-              input.attributes_to_retrieve.map((path) => `${locale}.${path}`)
-            ),
-        ]
+      ? sourcePaths(input.attributes_to_retrieve, localePaths[0])
       : false,
     ...(count === 'exact'
       ? { track_total_hits: true }
@@ -219,7 +234,8 @@ export function buildSearchBody(
   )
   body.size = page.size
   if (page.after) body.search_after = page.after as estypes.SortResults
-  else body.from = page.position
+  // Without hits to fetch, a position past the window would only be an error.
+  else body.from = page.take ? page.position : 0
   if (distinct) {
     const planned = plan.fields.get(distinct)
     if (!planned) fail(`Unknown distinct field "${distinct}"`)
