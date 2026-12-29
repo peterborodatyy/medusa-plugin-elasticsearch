@@ -160,25 +160,29 @@ export function buildSearchBody(
         ])
       )
       // It must not let in all of them either, so one word has to match for
-      // real. The words of a longer query are never all dropped.
-      const oneOf = { operator: 'or', fuzzy_rewrite: 'constant_score' }
-      const filter =
-        localePaths.length && terms.length <= MAX_CHECKED_TERMS
-          ? anyOf([
-              make(q, fuzzyFields, oneOf),
-              exact(q, oneOf),
-              // The start of a word can look like one that is dropped.
-              ...(strategy === 'last'
-                ? [
-                    make(terms.at(-1)!, fields, last),
-                    make(terms.at(-1)!, fields, {
-                      ...last,
-                      analyzer: 'standard',
-                    }),
-                  ]
-                : []),
-            ])
-          : undefined
+      // real. Checking the longest ones is enough: dropped words are short.
+      const checked = [...new Set(terms)]
+        .sort((a, b) => b.length - a.length)
+        .slice(0, MAX_CHECKED_TERMS)
+      const cheap = { fuzzy_rewrite: 'constant_score' }
+      const filter = localePaths.length
+        ? anyOf([
+            ...checked.flatMap((term) => [
+              make(term, fuzzyFields, cheap),
+              exact(term, cheap),
+            ]),
+            // The start of a word can look like one that is dropped.
+            ...(strategy === 'last'
+              ? [
+                  make(terms.at(-1)!, fields, last),
+                  make(terms.at(-1)!, fields, {
+                    ...last,
+                    analyzer: 'standard',
+                  }),
+                ]
+              : []),
+          ])
+        : undefined
       textClause = {
         bool: {
           must,

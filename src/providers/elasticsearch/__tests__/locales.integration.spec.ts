@@ -152,7 +152,12 @@ describe('search by locale', () => {
 
   online('does not find everything when it drops every word', async () => {
     for (const match_strategy of ['all', 'last', 'any'] as const)
-      for (const q of ['für', 'für und'])
+      for (const q of [
+        'für',
+        'für und',
+        'für '.repeat(9),
+        'und für '.repeat(9),
+      ])
         expect(
           await ids(q, ['de-DE'], { search_options: { match_strategy } })
         ).toEqual([])
@@ -172,14 +177,16 @@ describe('search by locale', () => {
 
   online('leaves a source override alone', async () => {
     const _source = ['title', 'description', 'localized.de-DE.title']
-    const { hits } = await search('Becher', ['de-DE'], {
-      attributes_to_retrieve: ['title'],
-      search_options: { provider_options: { [engine]: { _source } } },
-    })
-    expect(hits[0].document).toEqual({
-      title: 'Becher',
-      description: 'For coffee',
-    })
+    for (const vector of [undefined, { field: 'embedding', query: 'Mug' }]) {
+      const { hits } = await search('Becher', ['de-DE'], {
+        attributes_to_retrieve: ['title'],
+        search_options: { vector, provider_options: { [engine]: { _source } } },
+      })
+      expect(hits[0].document).toEqual({
+        title: 'Becher',
+        description: 'For coffee',
+      })
+    }
   })
 
   online('searches translations only when a locale is given', async () => {
@@ -204,7 +211,11 @@ describe('search by locale', () => {
   })
 
   online('finds SKUs in any locale', async () => {
-    expect(await ids('MUG-1', ['de-DE'])).toEqual(['mug'])
+    for (const match_strategy of ['all', 'last'] as const)
+      for (const q of ['MUG-1', 'für MUG-1', 'MUG-1 für', 'Becher MUG-1'])
+        expect(
+          await ids(q, ['de-DE'], { search_options: { match_strategy } })
+        ).toEqual(['mug'])
   })
 
   online('returns translated documents and highlights', async () => {

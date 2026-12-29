@@ -137,6 +137,9 @@ async function planVectorSearch(
         size: window,
         track_total_hits: false,
         _source: body._source,
+        ...('_source' in overrides
+          ? { _source: overrides._source as typeof body._source }
+          : {}),
         ...(sort.length ? { sort } : {}),
         ...(distinct ? { fields: [distinct] } : {}),
       }
