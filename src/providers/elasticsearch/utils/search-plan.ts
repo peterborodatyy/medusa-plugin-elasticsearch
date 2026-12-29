@@ -71,9 +71,15 @@ async function planVectorSearch(
   const plan = buildFieldPlan(input.index.fields, input.index.primary_key)
   const field = resolveVectorField(vector, plan)
   const hybrid = Boolean(input.q?.trim()) && ratio < 1
-  const page = planPage(input, dialect)
-  const { position, take, size } = page
   const order = input.pagination?.order ?? {}
+  const ascending = order._score === 'ASC'
+  const planned = planPage(input, dialect)
+  // The worst candidates change with their number, which grows with the page, so
+  // a cursor could not continue after them.
+  const page: Page = ascending
+    ? { ...planned, size: planned.take, next: () => undefined }
+    : planned
+  const { position, take, size } = page
   const otherOrder = Object.keys(order).filter((key) => key !== '_score')
   // Only the nearest candidates are fetched, so sorting them by another field
   // would look right while leaving out better matches.
@@ -234,17 +240,21 @@ function hybridHits(
   { position, size }: Page
 ): RankedHit['hit'][] {
   const minScore = input.search_options?.min_score
+  const ascending = input.pagination?.order?._score === 'ASC'
+  const windows = candidateWindows(position + size)
+  // Only these carry highlights.
+  const keywordHits = new Map(keyword.hits.hits.map((hit) => [hit._id, hit]))
   const ranked: RankedHit[] = []
   const seen = new Set<unknown>()
-  for (const window of candidateWindows(position + size)) {
+  for (const window of ascending ? windows.slice(-1) : windows) {
     const candidates = fuseRanks(
       keyword.hits.hits.slice(0, window),
       vector.hits.hits.slice(0, window),
       ratio
     )
-    if (input.pagination?.order?._score === 'ASC') candidates.reverse()
+    if (ascending) candidates.reverse()
     for (const { hit, score } of candidates) {
-      if (ranked.length >= stageEnd(window)) break
+      if (!ascending && ranked.length >= stageEnd(window)) break
       // Like `collapse`, documents without a value form one group.
       const key = distinct
         ? (hit.fields?.[distinct] as unknown[] | undefined)?.[0]
@@ -252,7 +262,7 @@ function hybridHits(
       if (seen.has(key) || (minScore !== undefined && score < minScore))
         continue
       seen.add(key)
-      ranked.push({ hit, score })
+      ranked.push({ hit: keywordHits.get(hit._id) ?? hit, score })
     }
   }
   return ranked

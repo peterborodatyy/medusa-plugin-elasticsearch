@@ -23,6 +23,17 @@ function weighted(field: PlannedField): string {
   return weight ? `${field.path}^${weight}` : field.path
 }
 
+const MAX_CHECKED_TERMS = 8
+
+const anyOf = (
+  clauses: (estypes.QueryDslQueryContainer | undefined)[]
+): estypes.QueryDslQueryContainer => ({
+  bool: {
+    should: clauses.filter((clause) => clause !== undefined),
+    minimum_should_match: 1,
+  },
+})
+
 const fail = (message: string): never => {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, message)
 }
@@ -128,57 +139,50 @@ export function buildSearchBody(
         : undefined
     if (!fields.length) textClause = { match_none: {} }
     else if (strategy === 'any')
-      textClause = {
-        bool: {
-          should: [
-            make(q, fuzzyFields, { operator: 'or' }),
-            exact(q),
-            { multi_match: { query: q, fields, type: 'phrase' } },
-          ].filter((clause): clause is estypes.QueryDslQueryContainer =>
-            Boolean(clause)
-          ),
-          minimum_should_match: 1,
-        },
-      }
+      textClause = anyOf([
+        make(q, fuzzyFields, { operator: 'or' }),
+        exact(q),
+        { multi_match: { query: q, fields, type: 'phrase' } },
+      ])
     else {
       const terms: string[] = q.split(/\s+/).filter(Boolean)
-      const matchTerms = (extra: Record<string, unknown> = {}) =>
-        terms.map((term, i) => ({
-          bool: {
-            should: [
-              make(term, fuzzyFields, {
-                ...(strategy === 'last' && i === terms.length - 1
-                  ? { type: 'bool_prefix' }
-                  : {}),
-                ...extra,
-              }),
-              exact(term, extra),
-            ].filter((clause): clause is estypes.QueryDslQueryContainer =>
-              Boolean(clause)
-            ),
-            minimum_should_match: 1,
-          },
-        }))
+      const last = strategy === 'last' ? { type: 'bool_prefix' } : {}
+      // Language analyzers drop words such as "the". Every term has to match, so
+      // a dropped one must not rule out all documents.
+      const dropped = localePaths.length ? { zero_terms_query: 'all' } : {}
+      const must = terms.map((term, i) =>
+        anyOf([
+          make(term, fuzzyFields, {
+            ...(i === terms.length - 1 ? last : {}),
+            ...dropped,
+          }),
+          exact(term, dropped),
+        ])
+      )
+      // It must not let in all of them either, so one word has to match for
+      // real. The words of a longer query are never all dropped.
+      const oneOf = { operator: 'or', fuzzy_rewrite: 'constant_score' }
+      const filter =
+        localePaths.length && terms.length <= MAX_CHECKED_TERMS
+          ? anyOf([
+              make(q, fuzzyFields, oneOf),
+              exact(q, oneOf),
+              // The start of a word can look like one that is dropped.
+              ...(strategy === 'last'
+                ? [
+                    make(terms.at(-1)!, fields, last),
+                    make(terms.at(-1)!, fields, {
+                      ...last,
+                      analyzer: 'standard',
+                    }),
+                  ]
+                : []),
+            ])
+          : undefined
       textClause = {
         bool: {
-          // Language analyzers drop words such as "the". Every term has to
-          // match, so a dropped one must not rule out all documents. It must not
-          // let in all of them either, so one term has to match for real; the
-          // standard analyzer keeps every word.
-          ...(localePaths.length
-            ? {
-                must: matchTerms({ zero_terms_query: 'all' }),
-                filter: {
-                  bool: {
-                    should: [
-                      ...matchTerms(),
-                      ...matchTerms({ analyzer: 'standard' }),
-                    ],
-                    minimum_should_match: 1,
-                  },
-                },
-              }
-            : { must: matchTerms() }),
+          must,
+          ...(filter ? { filter } : {}),
           should: [{ multi_match: { query: q, fields, type: 'phrase' } }],
         },
       }

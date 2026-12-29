@@ -88,11 +88,13 @@ export function localizeHit(
     (value, key) => (isRecord(value) ? value[key] : undefined),
     copies
   )
+  const translated = overlay(original, copy) as Document
+  const overrides = input.search_options?.provider_options?.[dialect.key] ?? {}
   return {
-    document: pick(
-      overlay(original, copy) as Document,
-      input.attributes_to_retrieve
-    ),
+    document:
+      '_source' in overrides
+        ? translated
+        : pick(translated, input.attributes_to_retrieve),
     ...(hit.highlight
       ? { highlight: originalPaths(hit.highlight, localePaths) }
       : {}),

@@ -2,7 +2,7 @@ import { MedusaError } from '@medusajs/framework/utils'
 import type { SearchTypes } from '@medusajs/framework/types'
 import { defineProductSearchIndex } from '../../../indexes'
 import { languages } from '../../../indexes/locales'
-import { createProvider, node } from '../__fixtures__/engine'
+import { createProvider, engine, node } from '../__fixtures__/engine'
 
 const index = `test_eslocales_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
 const provider = createProvider({
@@ -160,6 +160,26 @@ describe('search by locale', () => {
     const search_options = { match_strategy: 'last' as const }
     expect(await ids('Be', ['de-DE'], { search_options })).toEqual(['mug'])
     expect(await ids('für Be', ['de-DE'], { search_options })).toEqual(['mug'])
+  })
+
+  online('handles typos and long texts', async () => {
+    expect(await ids('Bechr', ['de-DE'])).toEqual(['mug'])
+    const words = Array.from({ length: 36 }, (_, i) => `Schuhe${i} für`)
+    expect(await ids(words.slice(0, 18).join(' '), ['de-DE'])).toEqual([])
+    const repeated = Array(36).fill('Becher').join(' ')
+    expect(await ids(repeated, ['de-DE', 'fr-FR'])).toEqual(['mug'])
+  })
+
+  online('leaves a source override alone', async () => {
+    const _source = ['title', 'description', 'localized.de-DE.title']
+    const { hits } = await search('Becher', ['de-DE'], {
+      attributes_to_retrieve: ['title'],
+      search_options: { provider_options: { [engine]: { _source } } },
+    })
+    expect(hits[0].document).toEqual({
+      title: 'Becher',
+      description: 'For coffee',
+    })
   })
 
   online('searches translations only when a locale is given', async () => {

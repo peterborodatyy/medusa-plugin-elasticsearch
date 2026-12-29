@@ -91,10 +91,9 @@ describe('search dialects', () => {
       )
       return (properties!.embedding as { method: unknown }).method
     }
-    const defaults = { name: 'hnsw', engine: 'lucene' }
     const parameters = { m: 32 }
     expect(method({ method: { parameters } })).toEqual({
-      ...defaults,
+      name: 'hnsw',
       space_type: 'cosinesimil',
       parameters,
     })
@@ -104,7 +103,8 @@ describe('search dialects', () => {
       space_type: 'l2',
     })
     expect(method({ space_type: 'l2' })).toEqual({
-      ...defaults,
+      name: 'hnsw',
+      engine: 'lucene',
       space_type: 'l2',
     })
     expect(opensearchDialect.usesCosine({ space_type: 'l2' })).toBe(false)

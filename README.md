@@ -274,6 +274,7 @@ do {
 
 - Keep `q`, `order`, `distinct`, `locales` and the filters the same on every page. A cursor that belongs to another `q`, `order`, `distinct` or `locales` is rejected, and so is a cursor together with `skip`.
 - A cursor can page past the search engine's limit of 10,000 results, which `skip` cannot. Searches with `distinct` or a vector, and those that override the sort through `provider_options`, still end there.
+- Vector and hybrid searches ordered by ascending `_score` have no cursor.
 - New and changed products do not shift the pages of a search ordered by a field that stays the same. Relevance scores can change slightly while the index is being updated.
 
 ## Vector and hybrid search

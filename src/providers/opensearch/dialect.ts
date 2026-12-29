@@ -12,9 +12,9 @@ export const opensearchDialect: SearchDialect = {
     ...fieldOptions,
     method: {
       name: 'hnsw',
-      engine: 'lucene',
       space_type: spaceType(fieldOptions),
-      ...(fieldOptions?.method as object | undefined),
+      // Not every engine has every option, so a custom method picks its own.
+      ...((fieldOptions?.method as object | undefined) ?? { engine: 'lucene' }),
     },
   }),
   knnQuery: ({ field, vector, k, numCandidates, filter }) =>

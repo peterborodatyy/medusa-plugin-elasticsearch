@@ -1008,6 +1008,34 @@ describe('vector and hybrid search integration', () => {
     }
   )
 
+  it.each([undefined, 'whiskers'])(
+    'orders by ascending score without a cursor (q: %s)',
+    async (q) => {
+      if (!online) return
+      const { hits, metadata } = await run({
+        q,
+        search_options: { vector: { query: 'cat 7' }, include_score: true },
+        pagination: { take: 120, order: { _score: 'ASC' } },
+      })
+      const scores = hits.map((hit) => hit.score!)
+      expect(scores).toHaveLength(120)
+      expect(scores).toEqual([...scores].sort((a, b) => a - b))
+      expect(metadata).not.toHaveProperty('next_cursor')
+    }
+  )
+
+  it('highlights every hybrid hit that the keywords found', async () => {
+    if (!online) return
+    const { hits } = await run({
+      q: 'whiskers',
+      search_options: { vector: { query: 'cat 7' }, highlight: true },
+      pagination: { take: 300 },
+    })
+    const cats = hits.filter((hit) => hit.id.startsWith('cat-'))
+    expect(cats.length).toBeGreaterThan(200)
+    for (const cat of cats) expect(cat.highlights?.title).toHaveLength(1)
+  })
+
   it('answers mixed batches like single searches, embedding a query once', async () => {
     if (!online) return
     const inputs = [
