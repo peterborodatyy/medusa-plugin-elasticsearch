@@ -36,7 +36,7 @@ Elasticsearch and OpenSearch providers for Medusa's Search Module. Version 2.0.0
 - Medusa 2.23 or later.
 - Elasticsearch 9.x, OpenSearch 2.19 or 3.x, or Elastic Cloud.
 
-Tested end to end with Medusa 2.23.2 and 2.25.5, Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth), and OpenSearch 3.10.1. The integration tests also run on OpenSearch 2.19.9.
+Tested end to end with Medusa 2.23.2 and the latest release (2.25.7 at the time of writing), Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth), and OpenSearch 2.19.9 and 3.10.1.
 
 ## Installation
 

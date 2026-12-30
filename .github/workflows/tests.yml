@@ -197,6 +197,26 @@ jobs:
     with:
       elasticsearch: ${{ matrix.elasticsearch }}
 
+  # The other E2E jobs use the pinned Medusa version. These follow new releases,
+  # so they can fail without a change in this repository.
+  e2e-latest-medusa:
+    name: E2E (latest Medusa, ${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Elasticsearch 9.5.7
+            engine: elasticsearch
+            version: '9.5.7'
+          - name: OpenSearch 3.10.1
+            engine: opensearch
+            version: '3.10.1'
+    uses: ./.github/workflows/e2e.yml
+    with:
+      engine: ${{ matrix.engine }}
+      elasticsearch: ${{ matrix.version }}
+      medusa: latest
+
   e2e-opensearch:
     name: E2E (Medusa, OpenSearch ${{ matrix.opensearch }})
     strategy:
