@@ -96,8 +96,8 @@ check "filter by a category facet value matches its count" \
   "$(store_search "$PK" '{"entity":"product","filters":{"categories.name":"Apparel"}}' | total)" "$APPAREL_FACET"
 SORTED=$(store_search "$PK" '{"entity":"product","pagination":{"take":100,"order":{"title":"ASC"}}}' | jq -r '[.results[0].hits[].document.title] == ([.results[0].hits[].document.title] | sort)')
 check "sort by title ascending" "$SORTED" true
-HIGHLIGHT=$(store_search "$PK" '{"entity":"product","filters":{"q":"hoodie"},"search_options":{"highlight":{"fields":["title"]}}}' | jq -r '[.results[0].hits[].highlights.title[]?] | any(test("<em>.*</em>"))')
-check "highlight returns em tags" "$HIGHLIGHT" true
+HIGHLIGHT=$(store_search "$PK" '{"entity":"product","filters":{"q":"hoodie"},"search_options":{"highlight":{"fields":["title"]}}}' | jq -r '[.results[0].hits[].highlights.title[]?] | any(test("<mark>.*</mark>"))')
+check "highlight returns mark tags" "$HIGHLIGHT" true
 check "unknown field filter is rejected" \
   "$(store_status "$PK" '{"entity":"product","filters":{"field_that_does_not_exist":"x"}}')" 400
 check "unexposed entity returns 404" \
@@ -173,6 +173,14 @@ check 'cursor pagination returns the full product count' "$(printf '%s\n' "$CURS
 check 'cursor pagination returns every product once' "$(printf '%s\n' "$CURSOR_IDS" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')" "$PUBLISHED"
 check 'skip with cursor is rejected' "$(store_status "$PK" "{\"entity\":\"product\",\"pagination\":{\"skip\":1,\"take\":5,\"cursor\":\"$FIRST_CURSOR\"}}")" 400
 check 'invalid cursor is rejected' "$(store_status "$PK" '{"entity":"product","pagination":{"take":5,"cursor":"garbage"}}')" 400
+
+echo "== InstantSearch widgets"
+WIDGETS=$(MEDUSA="$MEDUSA" PK="$PK" PUBLISHED="$PUBLISHED" node "$(dirname "$0")/app/instantsearch.mjs" 2>&1)
+WIDGETS_EXIT=$?
+echo "$WIDGETS"
+pass=$((pass + $(grep -c '^  PASS ' <<<"$WIDGETS")))
+fail=$((fail + $(grep -c '^  FAIL ' <<<"$WIDGETS")))
+check 'InstantSearch test ran to its end' "$WIDGETS_EXIT" 0
 
 echo "== Provider routing and batched search"
 wait_for 'seeded Postgres collection index is ready' 1 bash -c "curl -s -X POST '$MEDUSA/store/search' -H 'x-publishable-api-key: $PK' -H 'Content-Type: application/json' -d '{\"entity\":\"product_collection\",\"filters\":{\"q\":\"E2E Summer\"}}' | jq -r '.results[0].metadata.count // (.results[0].hits|length)'"

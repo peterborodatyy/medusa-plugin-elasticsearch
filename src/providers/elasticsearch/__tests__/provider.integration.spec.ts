@@ -71,7 +71,12 @@ const fields = {
     sortable: true,
     facetable: { types: ['value', 'range', 'stats'] },
   },
-  created_at: { type: 'date', filterable: true, sortable: true },
+  created_at: {
+    type: 'date',
+    filterable: true,
+    sortable: true,
+    facetable: { types: ['range'] },
+  },
   tags: { type: 'keyword', array: true, filterable: true, facetable: true },
   categories: {
     type: 'object',
@@ -644,6 +649,61 @@ describe(`${engine === 'opensearch' ? 'OpenSearch' : 'Elasticsearch'} provider i
       ])
     })
 
+    it('keeps the order and bounds of the requested ranges', async () => {
+      if (!(await ifOnline())) return
+      const result = await search({
+        search_options: {
+          facets: [
+            {
+              field: 'price',
+              type: 'range',
+              ranges: [{ from: 50 }, { to: 20 }, { from: 20, to: 50 }],
+            },
+            {
+              field: 'created_at',
+              type: 'range',
+              ranges: [
+                { to: '2024-06-01T00:00:00.000Z' },
+                { from: '2024-06-01T00:00:00.000Z' },
+              ],
+            },
+          ],
+        },
+      })
+      expect(result.facets?.price).toEqual({
+        type: 'range',
+        ranges: [
+          { key: '50-*', from: 50, count: 3 },
+          { key: '*-20', to: 20, count: 2 },
+          { key: '20-50', from: 20, to: 50, count: 3 },
+        ],
+      })
+      const dates = result.facets?.created_at
+      const counts =
+        dates?.type === 'range' ? dates.ranges.map((r) => r.count) : []
+      expect(counts).toHaveLength(2)
+      expect(counts[0]).toBeGreaterThan(0)
+      expect(counts[0] + counts[1]).toBe(8)
+    })
+
+    it.each([
+      ['wear', ['Footwear']],
+      ['CLOTH', ['Clothing']],
+      ['foot', ['Footwear']],
+      // Special characters of the engines' regular expressions.
+      ['<1-9>', []],
+      ['"&@#~.*', []],
+    ])('searches facet values for %s in any case', async (query, expected) => {
+      if (!(await ifOnline())) return
+      const result = await search({
+        search_options: { facets: [{ field: 'categories.name', query }] },
+      })
+      const facet = result.facets?.['categories.name']
+      expect(
+        facet?.type === 'value' ? facet.values.map((v) => v.value) : undefined
+      ).toEqual(expected)
+    })
+
     it('highlights default and custom field/tag selections', async () => {
       if (!(await ifOnline())) return
       const defaultHighlight = await search({
@@ -652,7 +712,7 @@ describe(`${engine === 'opensearch' ? 'OpenSearch' : 'Elasticsearch'} provider i
       })
       expect(
         defaultHighlight.hits.some((hit) =>
-          hit.highlights?.title?.[0]?.includes('<em>')
+          hit.highlights?.title?.[0]?.includes('<mark>')
         )
       ).toBe(true)
       const custom = await search({
@@ -902,7 +962,7 @@ describe('vector and hybrid search integration', () => {
     })
     expect(ids(hybrid).slice(0, 2).sort()).toEqual(['blank', 'mug'])
     const blank = hybrid.hits.find((hit) => hit.id === 'blank')
-    expect(blank?.highlights?.title).toEqual(['Sneaker <em>laces</em>'])
+    expect(blank?.highlights?.title).toEqual(['Sneaker <mark>laces</mark>'])
     const vector = await run({
       search_options: { vector: { query: 'mug' } },
       filters: { group: 'wear' },

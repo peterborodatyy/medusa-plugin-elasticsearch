@@ -103,7 +103,7 @@ jobs:
           version=$(npm view "@medusajs/medusa@$MEDUSA_TAG" version)
           echo "Medusa $MEDUSA_TAG = $version"
           echo "::notice title=Medusa version::$MEDUSA_TAG = $version"
-          for pkg in admin-sdk cli framework medusa; do
+          for pkg in admin-sdk cli framework instantsearch-adapter medusa; do
             npm pkg set "dependencies.@medusajs/$pkg=$version"
           done
           if [[ "$version" == *-* ]]; then

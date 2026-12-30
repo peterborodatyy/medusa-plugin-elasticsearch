@@ -231,7 +231,7 @@ describe('search by locale', () => {
           categories: [{ name: 'Schuhwerk' }],
           variants: [{ sku: 'SHOE-1' }],
         },
-        highlights: { title: ['Rote <em>Schuhe</em> für Herren'] },
+        highlights: { title: ['Rote <mark>Schuhe</mark> für Herren'] },
       },
     ])
   })

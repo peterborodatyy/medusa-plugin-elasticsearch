@@ -37,6 +37,7 @@ Elasticsearch and OpenSearch providers for Medusa's Search Module. Version 2.0.0
 - Vector and hybrid (keyword plus vector) search with your own embedding model. Works on Elasticsearch's free Basic license.
 - `all`, `any`, and `last` match strategies.
 - Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
+- Works with [InstantSearch](#instantsearch) widgets through Medusa's official adapter, including search inside filters and highlighting.
 - Sorting, value/range/stats facets, highlighting, distinct values, minimum score, and scores.
 - Cursor pagination, also past 10,000 results.
 - Elasticsearch and OpenSearch index settings and mappings customization.
@@ -316,6 +317,64 @@ do {
 - A cursor can page past the search engine's limit of 10,000 results, which `skip` cannot. Searches with `distinct` or a vector, and those that override the sort through `provider_options`, still end there.
 - Vector and hybrid searches ordered by ascending `_score` have no cursor, and their pages can overlap.
 - New and changed products do not shift the pages of a search ordered by a field that stays the same. Relevance scores can change slightly while the index is being updated.
+
+### InstantSearch
+
+Medusa's [`@medusajs/instantsearch-adapter`](https://docs.medusajs.com/resources/instantsearch) connects [InstantSearch](https://www.algolia.com/doc/guides/building-search-ui/what-is-instantsearch/js/) widgets to `POST /store/search`, so a storefront gets a search box, filters and a price slider without its own search code. Install it in the storefront:
+
+```bash
+npm install @medusajs/instantsearch-adapter react-instantsearch@7 instantsearch.js@4 algoliasearch@5
+```
+
+Use these major versions for now. With `react-instantsearch` 8 and `instantsearch.js` 5, searching inside a filter fails, because Medusa's adapter (2.25.7) does not support their new request format yet.
+
+This example uses the ready-made product index with `currencies: ['usd']`:
+
+```tsx
+import { createInstantSearchAdapter } from '@medusajs/instantsearch-adapter'
+import {
+  Configure,
+  Highlight,
+  Hits,
+  InstantSearch,
+  Pagination,
+  RangeInput,
+  RefinementList,
+  SearchBox,
+  SortBy,
+} from 'react-instantsearch'
+import { sdk } from './sdk' // Your Medusa JS SDK instance.
+
+// In strict TypeScript the adapter's types don't match the SDK and the widgets
+// yet, hence `as never` here and below. Leave it out in JavaScript.
+const { searchClient } = createInstantSearchAdapter({
+  sdk: sdk as never,
+  path: '/store/search',
+  numericAttributes: ['min_price_usd'],
+})
+
+export const ProductSearch = () => (
+  <InstantSearch indexName="product" searchClient={searchClient as never}>
+    <Configure hitsPerPage={20} attributesToHighlight={['title']} />
+    <SearchBox />
+    <SortBy
+      items={[
+        { label: 'Relevance', value: 'product' },
+        { label: 'Price', value: 'product/sort/min_price_usd:asc' },
+      ]}
+    />
+    <RefinementList attribute="categories.name" searchable />
+    <RangeInput attribute="min_price_usd" />
+    <Hits hitComponent={({ hit }) => <Highlight attribute="title" hit={hit} />} />
+    <Pagination />
+  </InstantSearch>
+)
+```
+
+- `Highlight` only works for the fields in `attributesToHighlight`, because the adapter asks for no others.
+- `RefinementList` needs a facetable field, and `SortBy` a sortable one. See [Index definitions](#index-definitions) for the fields that are.
+- Range widgets need the field in `numericAttributes` and `stats` facets on it. The price fields have them; for your own fields, use `facetable({ types: ['range', 'stats'] })`.
+- Searching inside a `RefinementList` ignores upper and lower case, but not accents: "elan" does not find "Élan".
 
 ## Vector and hybrid search
 
