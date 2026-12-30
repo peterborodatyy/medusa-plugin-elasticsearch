@@ -143,7 +143,7 @@ Everything else in this README applies to both engines, including vector and hyb
 
 ## Restricted logins
 
-The provider does not need an admin login. Physical indexes are named after the index definition, such as `product_v1` and `product_category_v1`, so the ready-made indexes all start with `product`. Add a pattern for each index of your own.
+The provider does not need an admin login. Physical indexes are named after the index definition, such as `product_v1` and `product_category_v1`, so the ready-made indexes all start with `product`. Add a pattern for each index of your own. If you set the Search Module's `index_prefix`, it comes first: with `prod`, the pattern is `prod_product*`.
 
 For Elasticsearch, create an API key with these privileges:
 
