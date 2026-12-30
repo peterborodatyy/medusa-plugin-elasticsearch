@@ -64,3 +64,13 @@ it('keeps the message of a plain error', () => {
     })
   )
 })
+
+it.each([
+  [{ statusCode: 401, message: '' }, 'status 401: check the configured'],
+  [{ statusCode: 403, message: 'Response Error' }, 'status 403: check the'],
+  [{ statusCode: 502, message: 'Response Error' }, 'answered with status 502'],
+  [new Error('Connection Error'), 'Could not connect to the search engine'],
+  [{ statusCode: 400, message: 'bad request' }, 'bad request'],
+])('explains failures that have no reason: %j', (error, message) => {
+  expect(() => wrapElasticsearchError(error)).toThrow(message)
+})

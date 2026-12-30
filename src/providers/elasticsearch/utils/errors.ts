@@ -14,7 +14,10 @@ export function wrapElasticsearchError(error: unknown): never {
     throw retryable
   }
   const reason =
-    responseReason(error) ?? stringProperty(error, 'message') ?? String(error)
+    responseReason(error) ??
+    describeFailure(error) ??
+    stringProperty(error, 'message') ??
+    String(error)
   const status =
     isErrorRecord(error) && error.statusCode === 404
       ? MedusaError.Types.NOT_FOUND
@@ -33,6 +36,19 @@ function responseReason(error: unknown): string | undefined {
   const body = asRecord(meta.body)
   const detail = asRecord(body.error)
   return typeof detail.reason === 'string' ? detail.reason : undefined
+}
+
+/** Some responses have no body, and the clients then only name the error. */
+function describeFailure(error: unknown): string | undefined {
+  const message = stringProperty(error, 'message')
+  if (message === 'Connection Error')
+    return 'Could not connect to the search engine'
+  if (!isErrorRecord(error) || !error.statusCode) return undefined
+  if (message && message !== 'Response Error') return undefined
+  const hint = [401, 403].includes(error.statusCode)
+    ? ': check the configured credentials and their permissions'
+    : ''
+  return `The search engine answered with status ${error.statusCode}${hint}`
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

@@ -48,6 +48,14 @@ module.exports = defineConfig({
                 ...(process.env.ELASTIC_API_KEY
                   ? { auth: { apiKey: process.env.ELASTIC_API_KEY } }
                   : {}),
+                ...(process.env.OPENSEARCH_USERNAME
+                  ? {
+                      auth: {
+                        username: process.env.OPENSEARCH_USERNAME,
+                        password: process.env.OPENSEARCH_PASSWORD,
+                      },
+                    }
+                  : {}),
               },
             },
           },
