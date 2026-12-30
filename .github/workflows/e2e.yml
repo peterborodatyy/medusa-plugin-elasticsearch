@@ -2,7 +2,8 @@ name: E2E
 
 # Runs e2e/elasticsearch-plugin.sh against a real Medusa app (the e2e/app
 # fixture) with the packed plugin tarball installed. Called by tests.yml for
-# the pinned Medusa version and by medusa-preview.yml for upcoming releases.
+# the pinned and the latest Medusa version, and by medusa-preview.yml for
+# upcoming releases.
 on:
   workflow_call:
     inputs:
@@ -91,7 +92,8 @@ jobs:
           npm pack --pack-destination e2e
 
       # Prerelease versions (2.24.0-preview-...) do not satisfy the plugin's
-      # ^2.23.0 peer range, hence --legacy-peer-deps for non-pinned runs.
+      # ^2.23.0 peer range, hence --legacy-peer-deps for them. Stable versions
+      # have to install without it, like in a real store.
       - name: Use Medusa ${{ inputs.medusa }}
         if: inputs.medusa != ''
         working-directory: e2e/app
@@ -104,7 +106,9 @@ jobs:
           for pkg in admin-sdk cli framework medusa; do
             npm pkg set "dependencies.@medusajs/$pkg=$version"
           done
-          echo "NPM_CONFIG_LEGACY_PEER_DEPS=true" >> "$GITHUB_ENV"
+          if [[ "$version" == *-* ]]; then
+            echo "NPM_CONFIG_LEGACY_PEER_DEPS=true" >> "$GITHUB_ENV"
+          fi
 
       - name: Install Medusa app with the plugin
         working-directory: e2e/app
