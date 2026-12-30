@@ -326,6 +326,8 @@ Medusa's [`@medusajs/instantsearch-adapter`](https://docs.medusajs.com/resources
 npm install @medusajs/instantsearch-adapter react-instantsearch@7 instantsearch.js@4 algoliasearch@5
 ```
 
+InstantSearch is made by Algolia and needs its `algoliasearch` package, but no Algolia account: searches go only to your Medusa server.
+
 Use these major versions for now. With `react-instantsearch` 8 and `instantsearch.js` 5, searching inside a filter fails, because Medusa's adapter (2.25.7) does not support their new request format yet.
 
 This example uses the ready-made product index with `currencies: ['usd']`:
