@@ -67,9 +67,13 @@ export function normalizeFacets(
   })
 }
 
+// The engines refuse regular expressions over 1,000 characters, and one letter
+// can take six of them ("[𐐨𐐀]"). Texts are compared up to this length.
+const MAX_FACET_QUERY = 160
+
 /** A regular expression for values that contain the text, in any case. */
 function containing(text: string) {
-  const pattern = [...text].map((char) => {
+  const pattern = [...text].slice(0, MAX_FACET_QUERY).map((char) => {
     if (!/[\p{L}\p{N}]/u.test(char)) return `\\${char}`
     // The engines have no flag to ignore case here. Letters such as "ß" become
     // two in the other case, so they only match themselves.

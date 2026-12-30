@@ -693,6 +693,9 @@ describe(`${engine === 'opensearch' ? 'OpenSearch' : 'Elasticsearch'} provider i
       // Special characters of the engines' regular expressions.
       ['<1-9>', []],
       ['"&@#~.*', []],
+      // Too long for the engines' regular expressions, unless it is cut.
+      ['clothing'.repeat(200), []],
+      ['𐐨'.repeat(300), []],
     ])('searches facet values for %s in any case', async (query, expected) => {
       if (!(await ifOnline())) return
       const result = await search({

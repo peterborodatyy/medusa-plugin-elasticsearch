@@ -343,6 +343,7 @@ import {
   SearchBox,
   SortBy,
 } from 'react-instantsearch'
+import type { Hit } from 'instantsearch.js'
 import { sdk } from './sdk' // Your Medusa JS SDK instance.
 
 // In strict TypeScript the adapter's types don't match the SDK and the widgets
@@ -352,6 +353,14 @@ const { searchClient } = createInstantSearchAdapter({
   path: '/store/search',
   numericAttributes: ['min_price_usd'],
 })
+
+// Without a match in the title there is nothing to highlight.
+const Product = ({ hit }: { hit: Hit }) =>
+  hit._highlightResult?.title ? (
+    <Highlight attribute="title" hit={hit} />
+  ) : (
+    <>{hit.title}</>
+  )
 
 export const ProductSearch = () => (
   <InstantSearch indexName="product" searchClient={searchClient as never}>
@@ -365,13 +374,13 @@ export const ProductSearch = () => (
     />
     <RefinementList attribute="categories.name" searchable />
     <RangeInput attribute="min_price_usd" />
-    <Hits hitComponent={({ hit }) => <Highlight attribute="title" hit={hit} />} />
+    <Hits hitComponent={Product} />
     <Pagination />
   </InstantSearch>
 )
 ```
 
-- `Highlight` only works for the fields in `attributesToHighlight`, because the adapter asks for no others.
+- `Highlight` shows nothing for a hit without highlights, so fall back to the field itself, as above. That happens without a search text, and when a product was found by another field, such as its SKU. Fields also have to be listed in `attributesToHighlight`.
 - `RefinementList` needs a facetable field, and `SortBy` a sortable one. See [Index definitions](#index-definitions) for the fields that are.
 - Range widgets need the field in `numericAttributes` and `stats` facets on it. The price fields have them; for your own fields, use `facetable({ types: ['range', 'stats'] })`.
 - Searching inside a `RefinementList` ignores upper and lower case, but not accents: "elan" does not find "Élan".
