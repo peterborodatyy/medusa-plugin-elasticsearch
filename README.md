@@ -1,5 +1,13 @@
 <p align="center">
-  <img src="https://images.contentstack.io/v3/assets/bltefdd0b53724fa2ce/blt280217a63b82a734/6202d3378b1f312528798412/elastic-logo.svg" width="200" height="auto" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://images.contentstack.io/v3/assets/bltefdd0b53724fa2ce/blt8807621f74b861bb/5c98d800acf2956c56cb19a6/elastic-logo-white.svg" />
+    <img alt="Elastic" src="https://images.contentstack.io/v3/assets/bltefdd0b53724fa2ce/blt280217a63b82a734/6202d3378b1f312528798412/elastic-logo.svg" width="200" />
+  </picture>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://opensearch.org/wp-content/uploads/2025/01/opensearch_logo_darkmode.svg" />
+    <img alt="OpenSearch" src="https://opensearch.org/wp-content/uploads/2025/01/opensearch_logo_default.svg" width="280" />
+  </picture>
 </p>
 
 # Medusa Elasticsearch and OpenSearch Provider
