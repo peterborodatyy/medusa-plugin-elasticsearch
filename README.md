@@ -2,7 +2,7 @@
   <img src="https://images.contentstack.io/v3/assets/bltefdd0b53724fa2ce/blt280217a63b82a734/6202d3378b1f312528798412/elastic-logo.svg" width="200" height="auto" />
 </p>
 
-# Medusa Elasticsearch Search Provider
+# Medusa Elasticsearch and OpenSearch Provider
 
 <p>
 	<a href="https://www.npmjs.com/package/medusa-plugin-elasticsearch"><img alt="NPM Version" src="https://img.shields.io/npm/v/medusa-plugin-elasticsearch.svg" height="20"/></a>
@@ -20,10 +20,12 @@ Elasticsearch and OpenSearch providers for Medusa's Search Module. Version 2.0.0
 
 ## Features
 
+- Two providers with the same features: Elasticsearch and OpenSearch.
 - Ready-made product and category index definitions, kept in sync by Medusa's Search Module, with zero-downtime reindexing.
 - Optional per-currency price fields on products (min, max, original price, on sale) for price sorting, filters and facets.
 - Works next to Medusa's Postgres search provider; each index picks its provider.
 - Weighted free text search and typo tolerance.
+- Search by locale: indexes Medusa's translations with each language's own rules, and returns results in the shopper's language.
 - Vector and hybrid (keyword plus vector) search with your own embedding model. Works on Elasticsearch's free Basic license.
 - `all`, `any`, and `last` match strategies.
 - Filter operators: `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$contains`, `$overlaps`, `$prefix`, and `$like`; grouping with `$and`, `$or`, and `$not`.
@@ -36,7 +38,7 @@ Elasticsearch and OpenSearch providers for Medusa's Search Module. Version 2.0.0
 - Medusa 2.23 or later.
 - Elasticsearch 9.x, OpenSearch 2.19 or 3.x, or Elastic Cloud.
 
-Tested end to end with Medusa 2.23.2 and the latest release (2.25.7 at the time of writing), Elasticsearch 9.0.0 and 9.5.7 (with security enabled and API key auth), and OpenSearch 2.19.9 and 3.10.1.
+Tested end to end with Medusa 2.23.2 and the latest release (2.25.7 at the time of writing), Elasticsearch 9.0.0 and 9.5.7, and OpenSearch 2.19.9 and 3.10.1. Also checked with security enabled: Elasticsearch 9.5.7 with an API key, and OpenSearch 3.10.1 over HTTPS with a [restricted login](#restricted-logins).
 
 ## Installation
 
@@ -138,6 +140,36 @@ config: {
 ```
 
 Everything else in this README applies to both engines, including vector and hybrid search.
+
+## Restricted logins
+
+The provider does not need an admin login. Physical indexes are named after the index definition, such as `product_v1` and `product_category_v1`, so the ready-made indexes all start with `product`. Add a pattern for each index of your own.
+
+For Elasticsearch, create an API key with these privileges:
+
+```json
+{
+  "cluster": ["monitor"],
+  "indices": [{ "names": ["product*"], "privileges": ["all"] }]
+}
+```
+
+For OpenSearch, use a role with these permissions:
+
+```json
+{
+  "cluster_permissions": ["cluster_composite_ops", "cluster_monitor"],
+  "index_permissions": [
+    { "index_patterns": ["product*"], "allowed_actions": ["indices_all"] },
+    {
+      "index_patterns": ["*"],
+      "allowed_actions": ["indices_monitor", "indices:admin/mappings/get"]
+    }
+  ]
+}
+```
+
+The second entry lets the provider list its indexes, without reading documents of others. If it is missing, Medusa logs "Failed to seed search indexes" when it restarts, and does not rebuild indexes that changed.
 
 ## Index definitions
 
