@@ -14,7 +14,10 @@
     "@medusajs/admin-sdk": "2.23.2",
     "@medusajs/cli": "2.23.2",
     "@medusajs/framework": "2.23.2",
-    "@medusajs/medusa": "2.23.2"
+    "@medusajs/instantsearch-adapter": "2.23.2",
+    "@medusajs/medusa": "2.23.2",
+    "algoliasearch": "^5.68.0",
+    "instantsearch.js": "^4.125.0"
   },
   "devDependencies": {
     "@swc/core": "^1.7.28",

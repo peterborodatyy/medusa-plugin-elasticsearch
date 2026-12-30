@@ -1,7 +1,7 @@
 {
   "name": "medusa-plugin-elasticsearch",
   "packageManager": "yarn@3.2.4",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "description": "Elasticsearch and OpenSearch Search Module providers for Medusa v2",
   "author": "Peter Borodatyy <peterborodatyy@gmail.com>",
   "repository": {

@@ -279,8 +279,8 @@ export function buildSearchBody(
             : { number_of_fragments: 0 },
         ])
       ),
-      pre_tags: [highlight.pre_tag ?? '<em>'],
-      post_tags: [highlight.post_tag ?? '</em>'],
+      pre_tags: [highlight.pre_tag ?? '<mark>'],
+      post_tags: [highlight.post_tag ?? '</mark>'],
     }
   }
   Object.assign(body, overrides)

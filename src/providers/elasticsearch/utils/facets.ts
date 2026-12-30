@@ -25,6 +25,7 @@ export type NormalizedFacet = {
   field: string
   type: 'value' | 'range' | 'stats'
   target: string
+  date: boolean
   request: NormalizedFacetRequest
 }
 
@@ -60,13 +61,27 @@ export function normalizeFacets(
       field: request.field,
       type: request.type,
       target: field.target,
+      date: field.type === 'date',
       request,
     }
   })
 }
 
-function regexEscape(v: string) {
-  return v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// The engines refuse regular expressions over 1,000 characters, and one letter
+// can take six of them ("[𐐨𐐀]"). Texts are compared up to this length.
+const MAX_FACET_QUERY = 160
+
+/** A regular expression for values that contain the text, in any case. */
+function containing(text: string) {
+  const pattern = [...text].slice(0, MAX_FACET_QUERY).map((char) => {
+    if (!/[\p{L}\p{N}]/u.test(char)) return `\\${char}`
+    // The engines have no flag to ignore case here. Letters such as "ß" become
+    // two in the other case, so they only match themselves.
+    const cases = new Set([char, char.toLowerCase(), char.toUpperCase()])
+    const single = [...cases].filter((c) => [...c].length === 1)
+    return single.length > 1 ? `[${single.join('')}]` : char
+  })
+  return `.*${pattern.join('')}.*`
 }
 
 export function buildFacetAggregations(
@@ -78,14 +93,14 @@ export function buildFacetAggregations(
     const key = `facet_${i}`
     if (request.type === 'stats') out[key] = { stats: { field: target } }
     else if (request.type === 'range') {
-      const ranges = request.ranges.map((range) => ({
-        key: range.key,
+      const ranges = request.ranges.map((range, n) => ({
+        // Buckets come back sorted, so this is what tells them apart.
+        key: String(n),
         ...(range.from === undefined ? {} : { from: range.from }),
         ...(range.to === undefined ? {} : { to: range.to }),
       }))
       out[key] = {
-        [typeof request.ranges[0]?.from === 'string' ? 'date_range' : 'range']:
-          { field: target, ranges },
+        [facet.date ? 'date_range' : 'range']: { field: target, ranges },
       } as estypes.AggregationsAggregationContainer
     } else {
       const terms: estypes.AggregationsTermsAggregation = {
@@ -93,8 +108,7 @@ export function buildFacetAggregations(
         size: request.limit ?? 10,
         order: request.sort === 'alpha' ? { _key: 'asc' } : { _count: 'desc' },
       }
-      if (request.query)
-        terms.include = `.*${regexEscape(String(request.query))}.*`
+      if (request.query) terms.include = containing(String(request.query))
       out[key] = { terms }
     }
   }
@@ -127,19 +141,12 @@ export function mapFacetResults(
         : Object.values(rawBuckets)
       result[facet.field] = {
         type: 'range',
-        ranges: buckets.map((bucket, n) => {
-          const input = (facet.request as RangeFacetRequest).ranges[n]!
-          return {
-            key: String(
-              bucket.key ??
-                input.key ??
-                `${input.from ?? '*'}-${input.to ?? '*'}`
-            ),
-            ...(input.from === undefined ? {} : { from: input.from }),
-            ...(input.to === undefined ? {} : { to: input.to }),
-            count: bucket.doc_count ?? 0,
-          }
-        }),
+        ranges: (facet.request as RangeFacetRequest).ranges.map((range, n) => ({
+          key: range.key ?? `${range.from ?? '*'}-${range.to ?? '*'}`,
+          ...(range.from === undefined ? {} : { from: range.from }),
+          ...(range.to === undefined ? {} : { to: range.to }),
+          count: buckets.find((b) => b.key === String(n))?.doc_count ?? 0,
+        })),
       }
     } else {
       const terms = agg as estypes.AggregationsStringTermsAggregate | undefined
